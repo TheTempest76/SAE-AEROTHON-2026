@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>skyscan_mission</name>
+  <version>0.1.0</version>
+  <description>SkyScan Mission 2 autonomy (runs on the Jetson Orin Nano): vehicle interface, QR perception, mission logic.</description>
+  <maintainer email="Claudeisgoat69@gmail.com">afnaan</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>message_filters</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- only for backend:=mavros on the real drone: ros-humble-mavros, ros-humble-mavros-msgs -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

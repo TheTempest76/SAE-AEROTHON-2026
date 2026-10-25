@@ -1,0 +1,64 @@
+# Simulator settings (physics, spawn, ROS rates, noise).
+physics:
+  timestep: 0.002            # s (500 Hz)
+  control_decimation: 2      # flight controller runs every N physics steps (250 Hz)
+  gravity: 9.81
+  air_density: 1.225
+  wind: [0.0, 0.0, 0.0]      # m/s, constant wind in world ENU
+  wind_gust: 0.0             # m/s std-dev of random gusts (low-pass filtered)
+
+spawn:
+  pos: [0.0, 0.0]            # x, y on the ground (z is computed from the landing gear)
+  yaw: 0.0                   # deg, 0 = facing east (towards the corridors)
+
+viewer:
+  enabled: true              # false = headless (CI, remote machine)
+  real_time_factor: 1.0      # 2.0 = run twice as fast as wall-clock (headless can go higher)
+  fps: 60
+
+ros:
+  state_rate: 50.0           # Hz: pose / velocity / imu / rangefinder / tf
+  winch_rate: 10.0
+  frame_map: map
+  frame_base: base_link
+  frame_camera: gimbal_camera_optical
+
+# Gaussian noise added to what the "autopilot" reports (0 = perfect ground truth).
+noise:
+  pos: 0.0                   # m
+  vel: 0.0                   # m/s
+  gyro: 0.0                  # rad/s
+  accel: 0.0                 # m/s^2
+  range: 0.0                 # m
+
+# Which autopilot flies the drone:
+#   internal  stand-in GUIDED controller inside the sim (no ArduPilot needed, fastest)
+#   sitl      real ArduPilot firmware (SITL) talking to MuJoCo over the JSON backend
+autopilot: internal
+
+sitl:
+  ardupilot_dir: ~/ardupilot          # ArduPilot checkout with build/sitl/bin/arducopter
+  json_port: 9002
+  home: [12.9716, 77.5946, 900.0, 90.0]   # lat, lon, alt(m), heading - ASSUMED, set to the event site
+  speedup: 1
+  pwm_min: 1000
+  pwm_max: 2000
+  spin_deadband: 0.10                 # throttle below which the props make ~no thrust
+  thrust_expo: 0.65                   # real motor/prop curve; ArduPilot's MOT_THST_EXPO inverts it
+
+flight_controller:
+  max_vel_xy: 4.0            # m/s  (WPNAV_SPEED-like)
+  max_vel_up: 2.0
+  max_vel_down: 1.2
+  max_acc_xy: 4.0            # m/s^2
+  max_tilt_deg: 35.0
+  pos_kp: [1.2, 1.2, 1.5]
+  vel_kp: [3.0, 3.0, 4.0]
+  vel_ki: [0.6, 0.6, 1.2]
+  vel_kd: [0.0, 0.0, 0.0]
+  att_kp: [220.0, 220.0, 40.0]    # rad/s^2 per rad   (roll, pitch, yaw)
+  att_kd: [26.0, 26.0, 12.0]      # rad/s^2 per rad/s
+  yaw_rate_max_deg: 90.0
+  land_speed: 0.6
+  land_speed_final: 0.3           # below 1.0 m
+  setpoint_timeout: 0.5           # s, velocity setpoints older than this -> hover

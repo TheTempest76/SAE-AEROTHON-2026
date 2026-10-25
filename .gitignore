@@ -1,0 +1,9 @@
+build/
+install/
+log/
+__pycache__/
+*.pyc
+.pytest_cache/
+rosbag*/
+*.db3
+MUJOCO_LOG.TXT

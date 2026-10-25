@@ -1,0 +1,32 @@
+# ArduCopter parameters for the SkyScan quad flying in the MuJoCo JSON backend.
+# Loaded on top of ArduPilot's Tools/autotest/default_params/copter.parm.
+# Start from these on the real Cube too, then tune (AUTOTUNE) on the real airframe.
+
+# Airframe: QUAD, X (motor order 1 FR-CCW, 2 RL-CCW, 3 FL-CW, 4 RR-CW = drone.yaml)
+FRAME_CLASS     1
+FRAME_TYPE      1
+
+# Motors / thrust model (must match sim.yaml -> sitl.thrust_expo / spin_deadband)
+MOT_THST_EXPO   0.65
+MOT_SPIN_ARM    0.10
+MOT_SPIN_MIN    0.13
+MOT_THST_HOVER  0.40
+MOT_HOVER_LEARN 2
+
+# Downward rangefinder (fed from the sim through JSON rng_1)
+RNGFND1_TYPE    100
+RNGFND1_ORIENT  25
+RNGFND1_MIN     0.10
+RNGFND1_MAX     12.0
+
+# Guided-mode navigation limits (cm, cm/s)
+WPNAV_SPEED     400
+WPNAV_SPEED_UP  200
+WPNAV_SPEED_DN  120
+WPNAV_ACCEL     250
+LAND_SPEED      50
+PILOT_TKOFF_ALT 0
+
+# The companion computer is the only GCS in simulation
+FS_GCS_ENABLE   0
+LOG_DISARMED    0

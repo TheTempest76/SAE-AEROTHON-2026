@@ -1,0 +1,30 @@
+# Demo mission parameters (map frame, ENU, metres; z = height of base_link above ground).
+backend: sim                   # sim | mavros
+
+takeoff_alt: 2.0
+scan:
+  target_A: [3.2, 0.0]         # where the "which target?" QR is
+  alt: 3.0
+  timeout: 15.0
+  fallback_target: T4          # used if Target A cannot be read
+
+corridor_alt: 1.6              # corridor is 3.05 m high
+corridor_forward: corridor_forward   # names from arena.yaml
+corridor_return: corridor_return
+corridor_margin: 1.5           # m before / after each corridor end
+obstacle_clearance: 0.7        # m before / after each obstacle face
+corridor_speed: 1.5            # m/s inside the corridors
+
+search:
+  field_center: [35.5, 0.0]
+  field_size: [40.0, 30.0]
+  alt: 6.0                     # 6 m: ~11 x 6 m camera footprint, QR ~170 px wide
+  lane_spacing: 8.0
+  margin: 4.0
+  timeout: 150.0
+
+delivery:
+  drop_alt: 5.0                # rule: lower the payload from 5 m
+  refine_time: 2.0             # s of hovering to average the QR position
+  line_length: 5.6             # m of line to pay out (more than enough to touch down)
+  timeout: 30.0

@@ -1,0 +1,147 @@
+# SkyScan quadcopter description.
+#
+# Geometry is taken from "Figure 2.3 Initial 2D sketch of the drone" (values in mm there,
+# metres here). Everything that is NOT in the sketch (heights, masses, battery, legs,
+# winch) is an engineering estimate and marked "ASSUMED" - replace with real numbers
+# once the frame is built / weighed.
+#
+# Body frame = ROS base_link convention, FLU:
+#   +x forward (the gimbal end of the sketch: the 46.5 deg / 150 mm lines in the sketch
+#   are the A8 mini's 93 deg diagonal field of view), +y left, +z up.
+#   Origin = centre of the Jetson / centre plate, top surface of the plate is z = 0.
+
+name: skyscan
+
+frame:
+  # Centre spine plate running from the back of the Cube to the front of the gimbal.
+  plate_size: [0.303, 0.060, 0.004]      # [x, y, z] full lengths
+  plate_center_x: 0.005
+  plate_mass: 0.10                        # ASSUMED (carbon plate)
+  arm_radius: 0.008                       # ASSUMED (16 mm carbon arm)
+  arm_mass: 0.025                         # ASSUMED, each
+  rgba: [0.15, 0.15, 0.17, 1]
+
+# Motor / prop layout. ArduPilot QUAD frame, X type numbering.
+# pos = [x, y] of the motor axis in the body frame.
+#   lateral   = Jetson half width (90.5/2) + 90.5 mm         = 135.8 mm
+#   longitudinal = prop spacing in the sketch (~197 mm) / 2  =  98.5 mm
+# dir: +1 = prop spins CCW seen from above, -1 = CW.
+motors:
+  - {name: motor1, pos: [ 0.0985, -0.1358], dir:  1}   # front-right, CCW
+  - {name: motor2, pos: [-0.0985,  0.1358], dir:  1}   # rear-left,   CCW
+  - {name: motor3, pos: [ 0.0985,  0.1358], dir: -1}   # front-left,  CW
+  - {name: motor4, pos: [-0.0985, -0.1358], dir: -1}   # rear-right,  CW
+
+propulsion:
+  motor_height: 0.012          # ASSUMED motor base above plate top
+  motor_radius: 0.0175         # AOS Supernova 2807
+  motor_length: 0.024
+  motor_mass: 0.065            # ASSUMED
+  prop_diameter: 0.1778        # 7 inch (sketch: dia 180)
+  prop_mass: 0.010
+  max_thrust: 14.0             # N per motor  ASSUMED (7" on 6S)
+  idle_thrust: 0.25            # N, spin-up when armed
+  time_constant: 0.035         # s, first-order motor/prop lag
+  yaw_moment_coeff: 0.016      # m, reaction torque = coeff * thrust
+
+aero:
+  # Lumped quadratic drag: F = -k * v * |v| per axis (body frame), N/(m/s)^2.
+  drag_xy: 0.08
+  drag_z: 0.15
+
+# Boxes mounted on the airframe (shape follows the AT2026RC18 CAD render).
+# pos = centre in body frame, size = full [x, y, z].
+components:
+  - name: cube_orange_plus          # (12) on the centre plate
+    pos: [-0.060, 0.0, 0.0195]
+    size: [0.095, 0.045, 0.035]
+    mass: 0.075
+    rgba: [0.95, 0.45, 0.05, 1]
+  - name: jetson_orin_nano_super    # (11) under the battery
+    pos: [0.0, 0.0, 0.052]
+    size: [0.103, 0.0905, 0.030]
+    mass: 0.176
+    rgba: [0.20, 0.55, 0.20, 1]
+  - name: battery_li_ion            # (2) big pack on top, ASSUMED 6S2P 21700
+    pos: [0.0, 0.0, 0.105]
+    size: [0.140, 0.090, 0.075]
+    mass: 0.650
+    rgba: [0.55, 0.55, 0.58, 1]
+  - name: esc_4in1                  # (13) custom 4-in-1 ESC
+    pos: [0.060, 0.0, 0.010]
+    size: [0.045, 0.045, 0.012]
+    mass: 0.030
+    rgba: [0.85, 0.35, 0.20, 1]
+  - name: top_plate
+    pos: [0.0, 0.0, 0.0355]
+    size: [0.150, 0.100, 0.003]
+    mass: 0.030
+    rgba: [0.15, 0.15, 0.17, 1]
+  - name: servo_latch_mount         # (9) under the spool, holds the payload hook
+    pos: [0.0, 0.0, -0.098]
+    size: [0.040, 0.030, 0.020]
+    mass: 0.030
+    rgba: [0.55, 0.55, 0.55, 1]
+  - name: n20_spool_motor           # (6) N20-6V-30 gear motor driving the spool
+    pos: [0.0, 0.040, -0.062]
+    size: [0.012, 0.030, 0.010]
+    mass: 0.012
+    rgba: [0.75, 0.70, 0.30, 1]
+
+gps_mast:                           # (1) Here 4 on a mast, behind the battery
+  base: [-0.075, 0.0, 0.037]
+  top: [-0.115, 0.0, 0.175]
+  radius: 0.005
+  puck_radius: 0.038
+  puck_height: 0.016
+  mass: 0.055
+
+prop_guard:                         # ring ducts around each prop (render)
+  enabled: true
+  clearance: 0.010                  # gap between prop tip and ring
+  radius: 0.004                     # tube radius
+  segments: 16
+  mass: 0.015                       # each
+
+landing_gear:                       # (4) four bent legs on two skids, ASSUMED height
+  skid_y: 0.120                     # skids at y = +/- skid_y, running along x
+  skid_x: [-0.17, 0.17]
+  bottom_z: -0.255
+  leg_x: 0.075                      # legs leave the body at x = +/- leg_x ...
+  leg_top_y: 0.045                  # ... and y = +/- leg_top_y
+  knee: [0.095, 0.105, -0.10]       # |x|, |y|, z of the bend
+  radius: 0.007
+  mass: 0.080
+  rgba: [0.08, 0.08, 0.08, 1]
+
+gimbal:                             # SIYI A8 mini, sketch footprint 58 x 60
+  mount_pos: [0.115, 0.0, -0.004]   # (3) under the plate, front
+  size: [0.060, 0.058, 0.070]
+  mass: 0.095
+  yaw_range: [-135, 135]            # deg (A8 mini spec)
+  pitch_range: [-90, 25]            # deg, negative = down (SIYI convention)
+  roll_range: [-40, 40]
+  kp: 0.6                           # position servo gain on each axis
+  camera:
+    fovy: 54.6                      # 93 deg diagonal FOV, 16:9 sensor -> 54.6 deg vertical
+    width: 1280
+    height: 720
+    rate: 10.0                      # Hz published in ROS
+
+winch:                              # payload pulley under the battery
+  pos: [0.0, 0.0, -0.062]           # (7) spool centre
+  spool_radius: 0.018
+  spool_width: 0.040
+  mass: 0.080
+  max_length: 7.0                   # m of line
+  speed: 0.6                        # m/s pay-out / reel-in
+  rope_width: 0.002                 # (8) Dyneema
+  payload:
+    size: [0.08, 0.08, 0.08]
+    mass: 0.20                      # ASSUMED - change to the competition payload
+    rgba: [0.95, 0.85, 0.10, 1]
+    gap: 0.040                      # spool bottom -> payload top when stowed (latch sits between)
+
+sensors:
+  rangefinder_pos: [-0.100, 0.0, -0.003]   # downward lidar (e.g. TFmini), behind the payload
+  rangefinder_max: 12.0
