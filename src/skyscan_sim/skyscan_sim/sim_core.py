@@ -45,8 +45,10 @@ class SkyScanSim:
         self.motor_act = [m.actuator(mm["name"]).id for mm in self.drone_cfg["motors"]]
         self.gimbal_act = [m.actuator(f"gimbal_{j}").id for j in ("yaw", "roll", "pitch")]
         self.cam_id = m.camera("gimbal_cam").id
+        self.range_names = [r["name"] for r in self.drone_cfg["sensors"].get("range_sensors") or []]
         self._sens = {n: (m.sensor(n).adr[0], m.sensor(n).dim[0])
-                      for n in ("imu_acc", "imu_gyro", "gt_pos", "gt_quat", "gt_linvel", "rangefinder")}
+                      for n in ("imu_acc", "imu_gyro", "gt_pos", "gt_quat", "gt_linvel", "rangefinder",
+                                *self.range_names)}
         self._drone_bodies = {self.body} | {m.body(n).id for n in ("gimbal_yaw", "gimbal_roll", "gimbal_pitch")}
         self._ground_geom = m.geom("ground").id
         self._gear_geoms = {i for i in range(m.ngeom) if (m.geom(i).name or "").startswith("gear_")}
@@ -121,6 +123,10 @@ class SkyScanSim:
 
     def _raw_range(self):
         return float(self._s("rangefinder")[0])
+
+    def range_sensors(self):
+        """Distance (m) seen by each obstacle sensor in drone.yaml, -1 if nothing within its max range."""
+        return {n: float(self._s(n)[0]) for n in self.range_names}
 
     def get_state(self):
         d = self.data

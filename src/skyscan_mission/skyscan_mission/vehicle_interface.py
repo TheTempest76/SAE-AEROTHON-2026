@@ -46,6 +46,7 @@ class Vehicle:
         self.fc_state = {}
         self.winch = {}
         self.events = []
+        self.aborted = False  # set by abort(): no more setpoints, goto() returns False
         self._lock = threading.Lock()
         self._sp = None  # ("pos", xyz, yaw) or ("vel", vxyz, yaw_rate)
 
@@ -170,9 +171,13 @@ class Vehicle:
         return self.goto([x, y, alt], yaw=self.yaw, tol=tol, timeout=timeout)
 
     def set_position(self, xyz, yaw=None):
+        if self.aborted:
+            return
         self._sp = ("pos", np.array(xyz, float), self.yaw if yaw is None else yaw)
 
     def set_velocity(self, vxyz, yaw_rate=0.0):
+        if self.aborted:
+            return
         self._sp = ("vel", np.array(vxyz, float), yaw_rate)
 
     def ros_time(self):
@@ -195,6 +200,8 @@ class Vehicle:
         t0, t_ros0 = time.monotonic(), self.ros_time()
         arrived_at = None
         while time.monotonic() - t0 < timeout:
+            if self.aborted or not self.node.context.ok():
+                return False
             if speed and length > 1e-3:
                 s = min(length, speed * (self.ros_time() - t_ros0))
                 self.set_position(start + seg * (s / length), yaw)
@@ -221,17 +228,34 @@ class Vehicle:
         return True
 
     def land(self, timeout=60.0):
+        self._sp = None  # stop streaming first, or a setpoint sent after LAND can pull the vehicle out of it
         if self.backend == "sim":
             self._call(self.cli_land, Trigger.Request())
         else:
             self._call(self.cli_mode, self._mv["SetMode"].Request(custom_mode="LAND"))
-        self._sp = None
         t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
+        while time.monotonic() - t0 < timeout and self.node.context.ok():
             if not self.fc_state.get("armed", True):
                 return True
             time.sleep(0.1)
         return False
+
+    def abort(self, reason="", land=True):
+        """Stop all setpoints for good (any thread) and land. A mission thread blocked in goto() gets False.
+
+        land=False only stops the setpoints: use it when the pilot has taken over on the RC,
+        so a LAND command does not fight them.
+        """
+        self.aborted = True
+        self._sp = None
+        self.log.error(f"ABORT: {reason}" + (" - landing" if land else " - setpoints stopped, pilot has control"))
+        if not land:
+            return True
+        try:
+            return self.land()
+        except RuntimeError as e:
+            self.log.error(f"abort: land failed ({e}) - pilot must take over")
+            return False
 
     # ------------------------------------------------------------------ payload / gimbal
     def gimbal(self, pitch_deg, yaw_deg=0.0):

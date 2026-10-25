@@ -15,5 +15,6 @@ ArduPilot SITL is expected in `~/ardupilot` (built with `./waf configure --board
 - `src/skyscan_sim` – simulator (MuJoCo world generated from YAML; physics backend for ArduPilot SITL)
 - `src/skyscan_mavlink` – pymavlink bridge (MAVROS-named topics) for SITL or the real Cube Orange+
 - `src/skyscan_mission` – vehicle interface (sim / MAVROS), QR perception, mission logic
+- `src/skyscan_phases` – phased flight tests (sim → SITL → bench → field), see its README
 
 Full explanation, assumptions, and how-to-extend: **[notes/README.md](notes/README.md)**.

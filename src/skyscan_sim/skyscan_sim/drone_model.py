@@ -108,6 +108,8 @@ def add_drone(doc, cfg, spawn_xy=(0.0, 0.0), spawn_yaw=0.0):
     sn = cfg["sensors"]
     sub(base, "site", name="rangefinder", pos=sn["rangefinder_pos"], zaxis=[0, 0, -1], size=0.006,
         rgba=[0.9, 0.1, 0.1, 1])
+    for rs in sn.get("range_sensors") or []:  # obstacle sensors: the ray runs along the site's z axis
+        sub(base, "site", name=rs["name"], pos=rs["pos"], zaxis=rs["dir"], size=0.006, rgba=[0.1, 0.6, 0.9, 1])
     sub(base, "camera", name="chase", mode="trackcom", pos=[-2.2, 0, 1.1],
         xyaxes=[0, -1, 0, 0.45, 0, 0.9], fovy=60)
 
@@ -178,5 +180,7 @@ def add_drone(doc, cfg, spawn_xy=(0.0, 0.0), spawn_yaw=0.0):
     sub(se, "framequat", name="gt_quat", objtype="site", objname="imu")
     sub(se, "framelinvel", name="gt_linvel", objtype="site", objname="imu")
     sub(se, "rangefinder", name="rangefinder", site="rangefinder", cutoff=sn["rangefinder_max"])
+    for rs in sn.get("range_sensors") or []:
+        sub(se, "rangefinder", name=rs["name"], site=rs["name"], cutoff=rs["max"])
 
     return {"body": "base_link", "payload": "payload", "rope": "winch_rope", "stow": "payload_stow"}

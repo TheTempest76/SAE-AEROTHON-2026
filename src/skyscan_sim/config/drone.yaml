@@ -145,3 +145,11 @@ winch:                              # payload pulley under the battery
 sensors:
   rangefinder_pos: [-0.100, 0.0, -0.003]   # downward lidar (e.g. TFmini), behind the payload
   rangefinder_max: 12.0
+  # Obstacle distance sensors (ultrasonic or 1D lidar), ASSUMED positions. Each is published
+  # as sensor_msgs/Range on /skyscan/range/<name>; on the drone a driver node publishes the
+  # same topic. dir = pointing direction in the body frame. The sim casts a single ray, so it
+  # does not model the ~15 deg ultrasonic cone, prop-wash noise, or sound passing through netting.
+  range_sensors:
+    - {name: us_front, pos: [0.205, 0.0, -0.020], dir: [1, 0, 0], min: 0.02, max: 4.0, fov_deg: 15}
+    - {name: us_left, pos: [0.0, 0.125, -0.030], dir: [0, 1, 0], min: 0.02, max: 4.0, fov_deg: 15}
+    - {name: us_right, pos: [0.0, -0.125, -0.030], dir: [0, -1, 0], min: 0.02, max: 4.0, fov_deg: 15}

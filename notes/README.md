@@ -86,6 +86,7 @@ skyscan-aerothon/                 <- colcon workspace root (ROS 2 Humble)
 │   │   ├── launch/sitl.launch.py <- MuJoCo + arducopter + mavlink_bridge
 │   │   └── test/test_sim.py
 │   ├── skyscan_mavlink/          <- pymavlink bridge: MAVROS-named topics + /skyscan/fc services (SITL or real Cube)
+│   ├── skyscan_phases/           <- phased tests (p0 preflight ... p7 corridor), pass gates, TEST_LOG.md
 │   └── skyscan_mission/          <- runs on the Jetson Orin Nano (and against the sim)
 │       ├── config/mission.yaml   <- altitudes, speeds, search pattern, corridor names
 │       ├── skyscan_mission/
@@ -277,6 +278,8 @@ mission nodes connect to MAVROS instead of the sim:
 | `/skyscan/winch/cmd_length`, `/skyscan/winch/release`, `/skyscan/winch/state` | Float32 / Trigger / String(JSON) | sim | your winch driver node (servo / GPIO / MAVLink `DO_SET_SERVO`) |
 | `/skyscan/camera/image_raw`, `camera_info`, `pose` | Image / CameraInfo / PoseStamped | sim renders | A8 mini RTSP → image node; pose from vehicle pose + gimbal attitude |
 | `/skyscan/perception/qr` | String (JSON list) | qr_detector | same node on the Jetson |
+| `/skyscan/range/<name>` | Range | sim (rays, `drone.yaml → sensors.range_sensors`) | ultrasonic / lidar driver node |
+| `/skyscan/phase/result`, `/skyscan/phase/start`, `/skyscan/phase/abort` | String (JSON) / Trigger / Trigger | skyscan_phases | skyscan_phases |
 | `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout) | — |
 | `/clock`, `/tf` (`map → base_link → gimbal_camera_optical`) | | sim | MAVROS / your TF nodes |
 
@@ -348,6 +351,18 @@ also for the real drone.
    who can take over (mode switch to LOITER/STABILIZE).
 5. Turn on sensor noise in `sim.yaml → noise`, and wind/gusts in `physics`, to check the
    mission still works when it is not perfect.
+
+---
+
+### 4.4 Phased testing (`src/skyscan_phases`)
+
+Field testing goes one capability at a time: preflight, hover, box, QR read, QR locate,
+obstacle stop, winch, corridor, then the full mission. Each phase climbs the same ladder
+(sim → SITL → bench → field with pilot take-off → field with auto take-off) and has a numeric
+pass gate. Fixes for failures go into the main packages, not the phase code. See
+[src/skyscan_phases/README.md](../src/skyscan_phases/README.md).
+`Vehicle.abort(reason, land=True)` is the shared abort path: it stops all setpoints, makes `goto()`
+return False and lands. With `land=False` it only stops the setpoints, for when the pilot has taken over.
 
 ---
 

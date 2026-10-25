@@ -72,7 +72,7 @@ class FlightController:
         return True
 
     def set_position(self, pos, yaw=None):
-        if self.mode == Mode.DISARMED:
+        if self.mode in (Mode.DISARMED, Mode.LAND):  # like ArduPilot: GUIDED targets are ignored in LAND
             return False
         self.mode = Mode.POSITION
         self.pos_sp = np.array(pos, float)
@@ -81,7 +81,7 @@ class FlightController:
         return True
 
     def set_velocity(self, vel, yaw_rate=None, t=0.0):
-        if self.mode == Mode.DISARMED:
+        if self.mode in (Mode.DISARMED, Mode.LAND):
             return False
         if self.mode != Mode.VELOCITY:
             self.pos_sp = None

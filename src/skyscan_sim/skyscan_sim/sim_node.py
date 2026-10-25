@@ -10,7 +10,8 @@ Published
   /mavros/local_position/odom            nav_msgs/Odometry
   /mavros/imu/data                       sensor_msgs/Imu             (base_link, FLU)
   /mavros/rangefinder/rangefinder        sensor_msgs/Range
-  /skyscan/fc/state                      std_msgs/String  JSON {armed, mode}
+  /skyscan/range/<name>                  sensor_msgs/Range  obstacle sensors (drone.yaml sensors.range_sensors)
+  /skyscan/fc/state                     std_msgs/String  JSON {armed, mode}
   /skyscan/camera/image_raw              sensor_msgs/Image (rgb8)
   /skyscan/camera/camera_info            sensor_msgs/CameraInfo
   /skyscan/camera/pose                   geometry_msgs/PoseStamped  optical frame in map
@@ -124,6 +125,8 @@ class SimNode(Node):
         self.pub_clock = P(Clock, "/clock", 10)
         self.pub_arena = P(String, "/skyscan/sim/arena", latched)
         self.pub_gt = P(PoseStamped, "/skyscan/sim/ground_truth/pose", 10)
+        self.range_cfg = self.sim.drone_cfg["sensors"].get("range_sensors") or []
+        self.pub_ranges = {rs["name"]: P(Range, f"/skyscan/range/{rs['name']}", sensor_qos) for rs in self.range_cfg}
         self.tf = TransformBroadcaster(self)
 
         S = self.create_subscription
@@ -212,6 +215,7 @@ class SimNode(Node):
         ps.pose.orientation.w, ps.pose.orientation.x = float(w), float(x)
         ps.pose.orientation.y, ps.pose.orientation.z = float(y), float(z)
         self.pub_gt.publish(ps)
+        self.publish_ranges(stamp)  # not ArduPilot sensors: published in SITL mode too
         if self.sitl:
             self.publish_tf(st, ps)
             return  # vehicle topics come from ArduPilot through the MAVLink bridge
@@ -253,6 +257,18 @@ class SimNode(Node):
                                                     "agl": round(float(st["agl"]), 3)})))
 
         self.publish_tf(st, ps)
+
+    def publish_ranges(self, stamp):
+        dist = self.sim.range_sensors()
+        for rs in self.range_cfg:
+            m = Range()
+            m.header.stamp, m.header.frame_id = stamp, rs["name"]
+            m.radiation_type = Range.ULTRASOUND
+            m.field_of_view = math.radians(rs.get("fov_deg", 15.0))
+            m.min_range, m.max_range = float(rs.get("min", 0.02)), float(rs["max"])
+            d = dist[rs["name"]]
+            m.range = float(d + self._n("range", 1)[0]) if d >= 0 else float("inf")
+            self.pub_ranges[rs["name"]].publish(m)
 
     def publish_tf(self, st, ps):
         stamp = ps.header.stamp

@@ -1,0 +1,105 @@
+# Phased-test parameters. Positions are RELATIVE TO THE TAKE-OFF POINT, in the frame of the
+# drone's heading at the start of the test: x = forward, y = left, alt = metres above take-off.
+# So on the field you just point the drone at the test area; no surveyed map frame is needed.
+#
+# Parameters for a test = phases.<name>, updated with overrides.<target>.<name>.
+# Every number that decides PASS / FAIL is a parameter here. Tighten them as you go;
+# never loosen one to make a test pass without writing why in TEST_LOG.md.
+
+safety:                        # watchdog: any breach -> abort -> LAND
+  sim:
+    takeoff: auto              # auto: the Jetson arms and takes off. pilot: see README
+    autostart: true            # false: wait for  ros2 service call /skyscan/phase/start std_srvs/srv/Trigger
+    max_alt: 8.0               # m above take-off
+    max_radius: 60.0           # m horizontally from take-off
+    phase_timeout: 400.0       # s from start (SITL needs ~45 s of it to arm)
+    safe_alt: 5.0              # climb to this before flying home at the end
+    return_home: true
+  drone:
+    takeoff: pilot
+    autostart: false
+    max_alt: 6.0
+    max_radius: 15.0
+    phase_timeout: 180.0
+    safe_alt: 4.0
+    return_home: false         # pilot mode ends holding position: the pilot flips back to LOITER
+
+phases:
+  p0_preflight:                # no arming: is everything alive?
+    timeout: 10.0
+    camera: true
+    range_topics: []           # e.g. [/skyscan/range/us_front] once the sensors are fitted
+
+  p1_hover:
+    alt: 2.0
+    hold: 20.0                 # s
+    max_drift: 0.5             # m horizontal, max during the hold
+    max_alt_err: 0.3
+
+  p2_box:
+    alt: 2.0
+    side: 4.0                  # m, square in front-left of the take-off point
+    speed: 1.0                 # m/s carrot speed (as in the corridor)
+    max_xtrack: 0.4            # m, max distance from each straight leg
+
+  p3_qr_read:                  # "understanding": can we decode it at all?
+    fly: true                  # false = bench: hold the camera over a printed QR by hand
+    qr_offset: [3.2, 0.0]      # where the test QR is
+    alt: 3.0
+    window: 10.0               # s of frames to score
+    min_rate: 0.5              # decoded frames / camera frames
+    expect_data: ""            # e.g. "SKYSCAN TARGET:T4"; empty = any content
+
+  p4_qr_locate:                # "locating": where is it in the map frame?
+    qr_offset: [3.2, 0.0]      # MEASURED position of the QR centre (tape measure)
+    expect_data: ""
+    window: 3.0
+    viewpoints:                # [dx, dy, alt] relative to the QR
+      - [0.0, 0.0, 3.0]
+      - [0.0, 0.0, 5.0]
+      - [1.0, 0.0, 4.0]
+      - [0.0, 1.0, 4.0]
+    max_error: 0.5             # m, per viewpoint (median of its detections)
+
+  p5_obstacle_stop:            # fly slowly at an obstacle, stop on the range sensor
+    range_topic: /skyscan/range/us_front
+    alt: 1.6
+    start: [3.0, -2.5]
+    heading: 0.0               # deg, direction of approach relative to the start heading
+    speed: 0.5                 # m/s
+    stop_distance: 2.0         # m: stop when the sensor reads less
+    min_clearance: 1.0         # m: PASS if it never reads less than this (braking overshoot)
+    max_travel: 8.0            # m: FAIL if nothing was detected by then
+
+  p6_winch:
+    fly: true                  # false = bench (drone on a stand, props off)
+    drop_offset: [3.0, 0.0]
+    alt: 5.0
+    line_length: 5.6
+    timeout: 30.0
+    release: true
+
+  p7_corridor:
+    corridor: corridor_return  # name in arena.yaml (sim) or an inline dict (see overrides.drone)
+    alt: 1.6
+    speed: 1.0
+    reverse: false
+    margin: 1.5
+    clearance: 0.7
+    max_xtrack: 0.5
+
+overrides:
+  sim:
+    p3_qr_read: {expect_data: "SKYSCAN TARGET:T4"}
+    p4_qr_locate: {expect_data: "SKYSCAN TARGET:T4"}
+  drone:
+    p2_box: {side: 3.0}
+    p5_obstacle_stop: {start: [0.0, 0.0]}  # put a board 5 m in front of the drone
+    p7_corridor:
+      corridor:                # measured on the field, relative to take-off
+        start: [5.0, 0.0]
+        heading: 0.0
+        length: 10.0
+        width: 3.5
+        height: 3.05
+        obstacles: []

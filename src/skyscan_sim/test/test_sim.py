@@ -49,6 +49,18 @@ def test_hover_and_step(sim):
     assert np.allclose(sim.state["pos"], [5, 0, 2.0], atol=0.15)
 
 
+def test_land_ignores_late_setpoints(sim):
+    # a setpoint arriving just after LAND must not pull the vehicle out of it (as in ArduPilot)
+    sim.reset()
+    sim.arm()
+    sim.set_position([0, 0, 1.5], 0.0)
+    sim.run_for(4.0)
+    sim.land()
+    assert not sim.set_position([0, 0, 1.5], 0.0)
+    sim.run_for(8.0)
+    assert not sim.state["armed"]
+
+
 def test_qr_readable_from_gimbal(sim):
     sim.reset()
     t4 = next(m for m in sim.info["markers"] if m["name"] == "T4")
@@ -75,6 +87,16 @@ def test_winch_delivery(sim):
     ok, _ = sim.release_payload()
     assert ok and sim.delivery["on_ground"]
     assert np.linalg.norm(np.array(sim.delivery["pos"]) - [10.0, 0.0]) < 0.3
+
+
+def test_range_sensor_sees_obstacle(sim):
+    # first obstacle of corridor_return: face at x = 5.5 + 1.6 - 0.25, spans y -4.25 .. -2.05
+    sim.reset()
+    sim.teleport([5.0, -2.5, 1.6])
+    rs = sim.range_sensors()
+    front = next(r for r in sim.drone_cfg["sensors"]["range_sensors"] if r["name"] == "us_front")
+    assert rs["us_front"] == pytest.approx(6.85 - 5.0 - front["pos"][0], abs=0.02)
+    assert rs["us_left"] == -1.0  # open side: nothing within 4 m
 
 
 def test_arena_is_extensible(tmp_path):
