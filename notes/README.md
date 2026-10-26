@@ -228,6 +228,10 @@ the mission uses:
 * **land:** switches to LAND mode.
 
 It also works on the real Cube over serial (`connection:=/dev/ttyTHS1 baud:=921600`).
+**On our drone the Cube is on USB, not a UART:** use
+`connection:=/dev/serial/by-id/usb-CubePilot_CubeOrange+_2A003A000551333232393436-if00`
+(`if00` is MAVLink, `if02` is the SLCAN port; baud is ignored on USB). The by-id path is
+stable, `/dev/ttyACM0` may renumber.
 MAVROS remains the standard option. Once installed, run it instead of the bridge and use
 `backend: mavros` in `mission.yaml`.
 
@@ -438,6 +442,12 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
 * **Stale processes.** If a launch is killed uncleanly, `sim_node` can keep UDP 9002 and
   `arducopter` can keep TCP 5760. The next launch then fails or talks to the old instance.
   Check with `pgrep -af "arducopter|sim_node|mavlink_bridge"` and kill leftovers.
+* **Real Cube pre-arm (2026-10-26, USB, props on, no battery):** `MAV_CMD_RUN_PREARM_CHECKS`
+  reports only `PreArm: RC not found`. Also seen: no GPS data (`GPS_RAW_INT.fix_type=0`), no
+  compass in `SYS_STATUS` (the Cube Orange+ has no internal mag, so it comes from the GPS module),
+  battery 0.00 V, EKF in constant-position mode. GUIDED needs a GPS position, so the bridge's
+  arm service will wait until the GPS/compass module is detected and has a fix.
+  Props cannot be removed, so no motor tests on the bench.
 * **SITL start-up takes ~45 s** before arming is possible: EKF alignment, GPS lock, then
   "EKF3 IMU0 is using GPS". The bridge's arm service waits for it (up to 120 s).
 * The **yellow line** under the drone in the viewer is the rangefinder ray (MuJoCo visualisation).
