@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyScan Bench Console</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel-2: #f0f2f5; --border: #d9dde3; --text: #1b1f24; --muted: #66707c;
+  --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --idle: #9aa3ad;
+  --ok-bg: #dcfce7; --warn-bg: #fef3c7; --bad-bg: #fee2e2; --accent-bg: #dbeafe;
+  --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1216; --panel: #171b21; --panel-2: #1e232b; --border: #2b323c; --text: #e6e9ed; --muted: #8b95a1;
+    --accent: #60a5fa; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --idle: #5b6470;
+    --ok-bg: #12301f; --warn-bg: #3a2a0c; --bad-bg: #3b1515; --accent-bg: #172b4d;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1216; --panel: #171b21; --panel-2: #1e232b; --border: #2b323c; --text: #e6e9ed; --muted: #8b95a1;
+  --accent: #60a5fa; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --idle: #5b6470;
+  --ok-bg: #12301f; --warn-bg: #3a2a0c; --bad-bg: #3b1515; --accent-bg: #172b4d;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+header {
+  position: sticky; top: 0; z-index: 10; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 650; letter-spacing: .2px; }
+.host { display: flex; gap: 6px; align-items: center; }
+.host input { width: 200px; }
+.spacer { flex: 1; }
+main { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(340px, 1.25fr) minmax(280px, 1fr); gap: 12px; padding: 12px 16px; }
+@media (max-width: 1100px) { main { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; } .host input { width: 140px; } }
+.col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; min-width: 0; }
+.card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.card h2 .age { margin-left: auto; font: 12px var(--mono); text-transform: none; letter-spacing: 0; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--mono); text-align: right; overflow-wrap: anywhere; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--idle); display: inline-block; flex: none; }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font: 600 12px var(--mono); background: var(--panel-2); border: 1px solid var(--border); }
+.badge.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.badge.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+.badge.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
+.badge.info { background: var(--accent-bg); color: var(--accent); border-color: transparent; }
+input[type=text], input[type=number], select {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; min-width: 0;
+}
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 700; }
+button.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 35%, transparent); } }
+#abort { font-size: 15px; padding: 8px 22px; letter-spacing: .5px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row + .row { margin-top: 8px; }
+.row label { color: var(--muted); }
+.grow { flex: 1; }
+.form { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; }
+.form label { color: var(--muted); }
+.params { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; margin-top: 6px; max-height: 260px; overflow: auto; padding-right: 4px; }
+.params label { font: 12px var(--mono); color: var(--muted); }
+.params input { font: 12px var(--mono); width: 100%; }
+.params input.changed { border-color: var(--warn); background: var(--warn-bg); }
+details summary { cursor: pointer; color: var(--muted); margin-top: 10px; }
+.hint { background: var(--accent-bg); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
+.banner { border-radius: 8px; padding: 10px 12px; font-weight: 650; margin-top: 10px; display: none; }
+.banner.show { display: block; }
+.banner.ok { background: var(--ok-bg); color: var(--ok); } .banner.bad { background: var(--bad-bg); color: var(--bad); }
+.banner.warn { background: var(--warn-bg); color: var(--warn); } .banner.info { background: var(--accent-bg); color: var(--accent); }
+.checks { list-style: none; padding: 0; margin: 8px 0 0; font: 13px var(--mono); }
+.checks li { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+.checks li span:last-child { margin-left: auto; color: var(--muted); overflow-wrap: anywhere; text-align: right; }
+.bar { position: relative; height: 18px; background: var(--panel-2); border-radius: 4px; overflow: hidden; border: 1px solid var(--border); }
+.bar > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); opacity: .55; }
+.bar > b { position: absolute; inset: 0; font: 12px/18px var(--mono); padding: 0 6px; display: flex; justify-content: space-between; font-weight: 500; }
+.ranges { display: flex; flex-direction: column; gap: 6px; }
+canvas { width: 100%; height: 70px; display: block; margin-top: 8px; }
+.empty { color: var(--muted); font-size: 13px; }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.logs { margin: 0 16px 16px; }
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.tabs button { border-radius: 6px 6px 0 0; border-bottom: none; }
+.tabs button.active { background: var(--panel); border-color: var(--border); font-weight: 600; color: var(--accent); }
+.tabpanel { display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 0 10px 10px 10px; padding: 10px; }
+.tabpanel.active { display: block; }
+.log { height: 340px; overflow: auto; font: 12px/1.45 var(--mono); background: var(--panel-2); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log div { padding: 0 2px; }
+.log .WARN { color: var(--warn); } .log .ERROR, .log .FATAL { color: var(--bad); font-weight: 600; } .log .DEBUG { color: var(--muted); }
+.log .okline { color: var(--ok); } .log .failline { color: var(--bad); font-weight: 600; } .log .cmdline { color: var(--accent); }
+.log .t { color: var(--muted); margin-right: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+tbody tr { cursor: pointer; } tbody tr:hover { background: var(--panel-2); }
+tbody tr.sel { background: var(--accent-bg); }
+.split { display: grid; grid-template-columns: 1.1fr 1fr; gap: 10px; }
+@media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+.tablewrap { max-height: 340px; overflow: auto; }
+pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono); background: var(--panel-2); border-radius: 6px; padding: 8px; white-space: pre-wrap; }
+#toast { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; z-index: 20; max-width: min(420px, calc(100vw - 32px)); }
+#toast div { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); font-size: 13px; }
+#toast div.bad { border-left-color: var(--bad); } #toast div.ok { border-left-color: var(--ok); }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <h1>SkyScan Bench Console</h1>
+  <div class="host">
+    <span class="dot" id="linkDot" title="link to Jetson"></span>
+    <input type="text" id="host" placeholder="jetson-ip:8765" aria-label="Jetson agent address">
+    <button id="connect">Connect</button>
+    <span class="muted mono" id="linkText">disconnected</span>
+  </div>
+  <div class="spacer"></div>
+  <button id="themeBtn" title="Toggle light / dark">Theme</button>
+  <button class="danger" id="abort" title="/skyscan/phase/abort → LAND">ABORT</button>
+</header>
+
+<main>
+  <!-- ───────────── vehicle state ───────────── -->
+  <div class="col">
+    <section class="card">
+      <h2><span class="dot" id="fcDot"></span>Flight controller<span class="age" id="fcAge">–</span></h2>
+      <dl class="kv">
+        <dt>Armed</dt><dd id="fcArmed">–</dd>
+        <dt>Mode</dt><dd id="fcMode">–</dd>
+        <dt>EKF</dt><dd id="fcEkf">–</dd>
+        <dt>AGL</dt><dd id="fcAgl">–</dd>
+      </dl>
+    </section>
+    <section class="card">
+      <h2><span class="dot" id="poseDot"></span>Pose (map)<span class="age" id="poseAge">–</span></h2>
+      <dl class="kv">
+        <dt>x / y</dt><dd id="poseXY">–</dd>
+        <dt>z</dt><dd id="poseZ">–</dd>
+        <dt>yaw</dt><dd id="poseYaw">–</dd>
+      </dl>
+      <canvas id="zChart" aria-label="altitude over the last 60 seconds"></canvas>
+      <div class="muted" style="font-size:12px">z, last 60 s</div>
+    </section>
+    <section class="card">
+      <h2><span class="dot" id="camDot"></span>Camera &amp; QR<span class="age" id="camAge">–</span></h2>
+      <dl class="kv">
+        <dt>camera_info rate</dt><dd id="camFps">–</dd>
+        <dt>last QR</dt><dd id="qrData">–</dd>
+        <dt>QR world (x, y)</dt><dd id="qrWorld">–</dd>
+        <dt>QR seen</dt><dd id="qrAge">–</dd>
+      </dl>
+    </section>
+    <section class="card">
+      <h2><span class="dot" id="rngDot"></span>Range sensors</h2>
+      <div class="ranges" id="ranges"><div class="empty">No /skyscan/range/* topics yet</div></div>
+    </section>
+  </div>
+
+  <!-- ───────────── phase control ───────────── -->
+  <div class="col">
+    <section class="card">
+      <h2>Phase test <span class="age" id="procState"><span class="badge">idle</span></span></h2>
+      <div class="form">
+        <label for="phase">Phase</label>
+        <select id="phase"></select>
+        <label for="target">Target</label>
+        <select id="target"><option value="drone">drone (real hardware)</option><option value="sim">sim</option></select>
+        <label for="takeoff">Take-off</label>
+        <select id="takeoff"><option value="">config default</option><option value="pilot">pilot</option><option value="auto">auto</option></select>
+        <label for="autostart">Autostart</label>
+        <select id="autostart"><option value="">config default</option><option value="false">false (press Start)</option><option value="true">true</option></select>
+        <label for="backend">Backend</label>
+        <select id="backend"><option value="sim">bridge (skyscan_mavlink)</option><option value="mavros">mavros</option></select>
+        <label for="withQr">QR detector</label>
+        <select id="withQr"><option value="auto">auto (p3/p4)</option><option value="true">start it</option><option value="false">already running</option></select>
+        <label></label>
+        <div class="row">
+          <label><input type="checkbox" id="record"> record bag</label>
+          <label id="benchWrap" style="display:none"><input type="checkbox" id="bench"> bench (<span class="mono">fly: false</span>)</label>
+        </div>
+      </div>
+      <details id="paramsBox">
+        <summary>Parameters <span class="muted" id="paramsNote"></span></summary>
+        <div class="params" id="params"></div>
+        <div class="row" style="margin-top:8px">
+          <button id="resetParams">Reset to phases.yaml</button>
+          <span class="muted" style="font-size:12px">Edited values go into the launch config and the result JSON.</span>
+        </div>
+      </details>
+      <div class="hint" id="phaseHint"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="launch">Launch</button>
+        <button id="start" title="/skyscan/phase/start">Start</button>
+        <button id="stop" title="SIGINT the launch">Stop process</button>
+      </div>
+      <div class="banner" id="banner"></div>
+      <ul class="checks" id="checks"></ul>
+    </section>
+    <section class="card">
+      <h2>Last result</h2>
+      <div id="lastResult" class="empty">No result yet.</div>
+    </section>
+  </div>
+
+  <!-- ───────────── bench actuators ───────────── -->
+  <div class="col">
+    <section class="card">
+      <h2>Gimbal</h2>
+      <div class="row"><label for="gPitch">Pitch</label><span class="grow"></span><span class="mono" id="gPitchV">0°</span></div>
+      <input type="range" id="gPitch" min="-90" max="25" step="1" value="0">
+      <div class="row"><label for="gYaw">Yaw</label><span class="grow"></span><span class="mono" id="gYawV">0°</span></div>
+      <input type="range" id="gYaw" min="-135" max="135" step="1" value="0">
+      <div class="row">
+        <button data-gimbal="-90,0">Down</button><button data-gimbal="-45,0">−45°</button><button data-gimbal="0,0">Forward</button>
+        <span class="grow"></span><button class="primary" id="gSend">Send</button>
+      </div>
+      <div class="row"><label><input type="checkbox" id="gLive"> send while dragging</label></div>
+    </section>
+    <section class="card">
+      <h2><span class="dot" id="winchDot"></span>Winch<span class="age" id="winchAge">–</span></h2>
+      <dl class="kv" id="winchState"><dt class="muted">state</dt><dd>–</dd></dl>
+      <div class="row" style="margin-top:10px">
+        <label for="wLen">Length (m)</label>
+        <input type="number" id="wLen" value="0.5" min="0" max="10" step="0.1" style="width:90px">
+        <button class="primary" id="wSend">Set</button>
+      </div>
+      <div class="row">
+        <button data-winch="0">Reel in (0)</button><button data-winch="0.5">0.5 m</button><button data-winch="1">1 m</button>
+        <span class="grow"></span><button id="wRelease">Release…</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Bag recording <span class="age" id="bagState"><span class="badge">off</span></span></h2>
+      <div class="row">
+        <button id="bagStart">Start recording</button><button id="bagStop">Stop</button>
+      </div>
+      <div class="muted mono" id="bagOut" style="font-size:12px;margin-top:6px;overflow-wrap:anywhere"></div>
+    </section>
+    <section class="card">
+      <h2>Session</h2>
+      <dl class="kv">
+        <dt>phases.yaml</dt><dd id="cfgPath" style="font-size:12px">–</dd>
+        <dt>log dir</dt><dd id="logDir" style="font-size:12px">–</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<!-- ───────────── logs ───────────── -->
+<section class="logs">
+  <div class="tabs" role="tablist">
+    <button class="active" data-tab="console">Phase console</button>
+    <button data-tab="rosout">ROS log</button>
+    <button data-tab="acks">Commands</button>
+    <button data-tab="results">Results</button>
+  </div>
+  <div class="tabpanel active" id="tab-console">
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="conFilter" placeholder="filter…" class="grow">
+      <label><input type="checkbox" id="conFollow" checked> follow</label>
+      <button data-clear="con">Clear</button><button data-save="con">Save .log</button>
+    </div>
+    <div class="log" id="con"></div>
+  </div>
+  <div class="tabpanel" id="tab-rosout">
+    <div class="row" style="margin-bottom:8px">
+      <select id="rosLevel"><option value="10">DEBUG+</option><option value="20" selected>INFO+</option><option value="30">WARN+</option><option value="40">ERROR+</option></select>
+      <input type="text" id="rosFilter" placeholder="filter by node or text…" class="grow">
+      <label><input type="checkbox" id="rosFollow" checked> follow</label>
+      <button data-clear="ros">Clear</button><button data-save="ros">Save .log</button>
+    </div>
+    <div class="log" id="ros"></div>
+  </div>
+  <div class="tabpanel" id="tab-acks">
+    <div class="log" id="acks"></div>
+  </div>
+  <div class="tabpanel" id="tab-results">
+    <div class="split">
+      <div>
+        <div class="row" style="margin-bottom:8px"><button id="refreshResults">Refresh</button><span class="muted" id="resCount"></span></div>
+        <div class="tablewrap">
+          <table><thead><tr><th>Start</th><th>Phase</th><th>Target</th><th>Result</th><th>s</th></tr></thead><tbody id="resBody"></tbody></table>
+        </div>
+      </div>
+      <div>
+        <div class="row" style="margin-bottom:8px">
+          <button id="copyRow" disabled>Copy TEST_LOG.md row</button>
+          <button id="saveJson" disabled>Download JSON</button>
+        </div>
+        <pre class="json" id="resDetail">Select a record.</pre>
+      </div>
+    </div>
+  </div>
+</section>
+<div id="toast" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+                set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+// What to do before each phase on the bench (from src/skyscan_phases/README.md).
+const HINTS = {
+  p0_preflight: "Props off, every power-up. Checks pose, FC state, EKF, camera and range topics, then moves the gimbal down and forward: confirm by eye.",
+  p1_hover: "Flies. Pilot mode first (pilot takes off in LOITER, climbs > 1 m, switches to GUIDED), then takeoff:=auto once it passes.",
+  p2_box: "Flies a square with the carrot. Pass gate: cross-track ≤ max_xtrack.",
+  p3_qr_read: "Bench first: tick “bench (fly: false)” and hold the camera 2–4 m above a printed QR for the whole window.",
+  p4_qr_locate: "Needs camera calibration + camera pose node. Set qr_offset to the taped QR position.",
+  p5_obstacle_stop: "Before flying: walk the drone at a wall by hand and watch the range bars on the left.",
+  p6_winch: "Bench first: tick “bench (fly: false)”, drone on a stand, props off. Lowers, detects touchdown, releases, reels in.",
+  p7_corridor: "Build a mock corridor with poles + tape; give the corridor inline in phases.yaml (overrides.drone).",
+};
+
+let base = "", es = null, info = null, lastTele = 0, curRecord = null, lastProcSince = null;
+const zHist = [];
+
+// ───────────────────────── connection
+function defaultHost() {
+  const q = new URLSearchParams(location.search).get("host");
+  if (q) return q;
+  if (location.protocol.startsWith("http")) return location.host;
+  return store.get("benchHost", "");
+}
+function connect() {
+  const h = $("host").value.trim();
+  if (!h) { toast("Enter the Jetson address, e.g. 192.168.1.50:8765", "bad"); return; }
+  store.set("benchHost", h);
+  base = /^https?:\/\//.test(h) ? h.replace(/\/$/, "") : "http://" + h;
+  if (es) es.close();
+  setLink("warn", "connecting…");
+  es = new EventSource(base + "/events");
+  es.onopen = () => { clearLog("con"); clearLog("ros"); clearLog("acks"); setLink("ok", "connected"); loadInfo(); loadResults(); };
+  es.onerror = () => setLink("bad", "reconnecting…");
+  es.addEventListener("telemetry", (e) => onTelemetry(JSON.parse(e.data)));
+  es.addEventListener("console", (e) => onConsole(JSON.parse(e.data)));
+  es.addEventListener("rosout", (e) => onRosout(JSON.parse(e.data)));
+  es.addEventListener("ack", (e) => onAck(JSON.parse(e.data)));
+  es.addEventListener("result", (e) => onResult(JSON.parse(e.data)));
+  es.addEventListener("proc", (e) => onProc(JSON.parse(e.data)));
+}
+function setLink(cls, text) { $("linkDot").className = "dot " + cls; $("linkText").textContent = text; }
+setInterval(() => {
+  if (!es || es.readyState !== 1) return;
+  const age = (Date.now() - lastTele) / 1000;
+  if (lastTele && age > 2) setLink("bad", `no telemetry ${age.toFixed(0)} s`);
+}, 1000);
+
+async function api(path, body) {
+  const r = await fetch(base + path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.json();
+}
+async function cmd(name, args = {}) {
+  try {
+    const r = await api("/api/cmd", { cmd: name, ...args });
+    toast(`${name}: ${r.message}`, r.ok ? "ok" : "bad");
+    return r.ok;
+  } catch (e) { toast(`${name} failed: ${e.message}`, "bad"); return false; }
+}
+function toast(text, cls = "") {
+  const d = document.createElement("div"); d.className = cls; d.textContent = text;
+  $("toast").appendChild(d); setTimeout(() => d.remove(), 4500);
+}
+
+// ───────────────────────── telemetry
+const fmt = (v, n = 2) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : Number(v).toFixed(n);
+function ageDot(id, age, stale = 1.5) {
+  $(id).className = "dot " + (age === null || age === undefined ? "" : age < stale ? "ok" : age < 5 ? "warn" : "bad");
+}
+const ageText = (a) => a === null || a === undefined ? "never" : a < 60 ? `${a.toFixed(1)} s` : `${(a / 60).toFixed(0)} min`;
+function badge(text, cls) { return `<span class="badge ${cls}">${esc(text)}</span>`; }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function onTelemetry(t) {
+  lastTele = Date.now();
+  if ($("linkText").textContent !== "connected") setLink("ok", "connected");
+  const fc = t.fc || {};
+  ageDot("fcDot", t.fc_age); $("fcAge").textContent = ageText(t.fc_age);
+  $("fcArmed").innerHTML = "armed" in fc ? (fc.armed ? badge("ARMED", "bad") : badge("disarmed", "ok")) : "–";
+  $("fcMode").innerHTML = fc.mode ? badge(fc.mode, fc.mode === "GUIDED" ? "info" : "") : "–";
+  $("fcEkf").innerHTML = "ekf_ok" in fc ? (fc.ekf_ok ? badge("ok", "ok") : badge("NOT OK", "bad")) : "–";
+  $("fcAgl").textContent = "agl" in fc ? fmt(fc.agl) + " m" : "–";
+
+  ageDot("poseDot", t.pose_age, 0.5); $("poseAge").textContent = ageText(t.pose_age);
+  if (t.pose) {
+    const [x, y, z, yaw] = t.pose;
+    $("poseXY").textContent = `${fmt(x)}, ${fmt(y)} m`; $("poseZ").textContent = fmt(z) + " m"; $("poseYaw").textContent = fmt(yaw, 1) + "°";
+    zHist.push([t.t, z]);
+  }
+  while (zHist.length && t.t - zHist[0][0] > 60) zHist.shift();
+  drawZ();
+
+  ageDot("camDot", t.cam_age); $("camAge").textContent = ageText(t.cam_age);
+  $("camFps").textContent = fmt(t.cam_fps, 1) + " Hz";
+  if (t.qr && t.qr.length) {
+    $("qrData").textContent = t.qr.map((d) => d.data).join(" | ");
+    const w = t.qr[0].world; $("qrWorld").textContent = w ? `${fmt(w[0])}, ${fmt(w[1])} m` : "no pose";
+  }
+  $("qrAge").textContent = t.qr_age === null ? "never" : ageText(t.qr_age) + " ago";
+
+  const rs = Object.entries(t.ranges || {}).sort();
+  if (rs.length) {
+    const worst = Math.max(...rs.map(([, r]) => r.age ?? 99));
+    ageDot("rngDot", worst, 0.6);
+    $("ranges").innerHTML = rs.map(([topic, r]) => {
+      const pct = r.max > 0 ? Math.max(0, Math.min(100, 100 * r.range / r.max)) : 0;
+      const stale = r.age > 0.6 ? ` <span style="color:var(--warn)">stale ${r.age.toFixed(1)} s</span>` : "";
+      return `<div><div class="muted mono" style="font-size:12px">${esc(topic.replace("/skyscan/range/", ""))}${stale}</div>
+        <div class="bar"><i style="width:${pct}%"></i><b><span>${fmt(r.range)} m</span><span class="muted">${fmt(r.min, 1)}–${fmt(r.max, 1)}</span></b></div></div>`;
+    }).join("");
+  }
+
+  ageDot("winchDot", t.winch_age); $("winchAge").textContent = ageText(t.winch_age);
+  const w = t.winch || {};
+  $("winchState").innerHTML = Object.keys(w).length
+    ? Object.entries(w).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === "number" ? fmt(v) : JSON.stringify(v))}</dd>`).join("")
+    : `<dt class="muted">state</dt><dd>–</dd>`;
+
+  renderProc(t.phase); renderBag(t.bag);
+}
+
+function drawZ() {
+  const c = $("zChart"), dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const css = getComputedStyle(document.documentElement);
+  g.strokeStyle = css.getPropertyValue("--border"); g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, H - 0.5); g.lineTo(W, H - 0.5); g.stroke();
+  if (zHist.length < 2) return;
+  const t1 = zHist[zHist.length - 1][0], t0 = t1 - 60;
+  let lo = Math.min(...zHist.map((p) => p[1])), hi = Math.max(...zHist.map((p) => p[1]));
+  if (hi - lo < 0.5) { const m = (hi + lo) / 2; lo = m - 0.25; hi = m + 0.25; }
+  const X = (t) => (t - t0) / 60 * W, Y = (z) => H - 4 - (z - lo) / (hi - lo) * (H - 8);
+  g.strokeStyle = css.getPropertyValue("--accent"); g.lineWidth = 2; g.beginPath();
+  zHist.forEach(([t, z], i) => (i ? g.lineTo(X(t), Y(z)) : g.moveTo(X(t), Y(z)))); g.stroke();
+  g.fillStyle = css.getPropertyValue("--muted"); g.font = "11px ui-monospace, monospace";
+  g.fillText(hi.toFixed(2), 2, 11); g.fillText(lo.toFixed(2), 2, H - 4);
+}
+
+// ───────────────────────── phase process
+function renderProc(p) {
+  if (!p) return;
+  const run = p.running;
+  $("procState").innerHTML = run ? badge(`running ${p.meta?.phase || ""}`, "info")
+    : p.exit === null ? badge("idle", "") : badge(`exited ${p.exit}`, p.exit === 0 ? "" : "warn");
+  $("launch").disabled = run; $("stop").disabled = !run; $("start").disabled = !run;
+}
+function onProc(p) {
+  if (p.name === "bag") return renderBag(p);
+  renderProc(p);
+  if (p.running && p.since !== lastProcSince) {  // a new launch: reset the live view
+    lastProcSince = p.since; $("checks").innerHTML = ""; showBanner("info", `Launching ${p.meta?.phase} on ${p.meta?.target}…`);
+    $("start").classList.remove("pulse");
+  }
+  if (!p.running) $("start").classList.remove("pulse");
+}
+function renderBag(b) {
+  if (!b) return;
+  $("bagState").innerHTML = b.running ? badge("● REC", "bad") : badge("off", "");
+  $("bagStart").disabled = b.running; $("bagStop").disabled = !b.running;
+  $("bagOut").textContent = b.meta?.out || "";
+}
+function showBanner(cls, text) { const b = $("banner"); b.className = "banner show " + cls; b.textContent = text; }
+
+const RE_CHECK = /\[(ok|FAILED)\]\s+(.+?)(?:\s+=\s+(.*))?$/;
+const RE_FINAL = /===\s+(\S+)\s+(\S+):\s+(PASS|FAIL|ABORT)(?:\s+\((.*)\))?\s+===/;
+function scanLine(line) {
+  let m = RE_CHECK.exec(line);
+  if (m) {
+    const li = document.createElement("li");
+    li.innerHTML = `${badge(m[1] === "ok" ? "ok" : "FAILED", m[1] === "ok" ? "ok" : "bad")}<span>${esc(m[2])}</span><span>${esc(m[3] ?? "")}</span>`;
+    $("checks").appendChild(li);
+    return m[1] === "ok" ? "okline" : "failline";
+  }
+  if ((m = RE_FINAL.exec(line))) {
+    showBanner(m[3] === "PASS" ? "ok" : "bad", `${m[1]} on ${m[2]}: ${m[3]}${m[4] ? " — " + m[4] : ""}`);
+    $("start").classList.remove("pulse");
+    return m[3] === "PASS" ? "okline" : "failline";
+  }
+  if (/ready: ros2 service call \/skyscan\/phase\/start/.test(line)) {
+    showBanner("warn", "Ready — press Start to begin the test."); $("start").classList.add("pulse");
+  } else if (/PILOT: arm and take off/.test(line)) {
+    showBanner("warn", "Waiting for the pilot: take off in LOITER, climb > 1 m, switch to GUIDED.");
+  } else if (/=== \S+ on \S+: /.test(line)) {
+    showBanner("info", line.replace(/^.*=== /, "Running: ").replace(/ ===.*$/, "")); $("start").classList.remove("pulse");
+  } else if (/ABORT:/.test(line)) {
+    showBanner("bad", line.replace(/^.*ABORT:/, "ABORT:"));
+  } else if (/PILOT switch to LOITER/.test(line)) {
+    showBanner("warn", "Test done, holding position: PILOT switch to LOITER and land.");
+  }
+  return /\b(ERROR|FATAL)\b|Traceback/.test(line) ? "ERROR" : /\bWARN/.test(line) ? "WARN" : "";
+}
+
+// ───────────────────────── logs
+const LOGS = { con: [], ros: [], acks: [] }, MAX_LINES = 4000;
+const tstr = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
+function addLog(key, rec) {
+  LOGS[key].push(rec); if (LOGS[key].length > MAX_LINES) { LOGS[key].shift(); $(key).firstChild?.remove(); }
+  if (passes(key, rec)) appendLine(key, rec);
+}
+function passes(key, r) {
+  if (key === "con") { const f = $("conFilter").value.toLowerCase(); return !f || r.text.toLowerCase().includes(f); }
+  if (key === "ros") {
+    const f = $("rosFilter").value.toLowerCase();
+    return r.lvl >= +$("rosLevel").value && (!f || (r.name + " " + r.text).toLowerCase().includes(f));
+  }
+  return true;
+}
+function appendLine(key, r) {
+  const el = $(key), follow = key === "acks" || $(key === "con" ? "conFollow" : "rosFollow").checked;
+  const d = document.createElement("div"); d.className = r.cls || "";
+  d.innerHTML = `<span class="t">${tstr(r.t)}</span>${r.name ? `<b>[${esc(r.name)}]</b> ` : ""}${esc(r.text)}`;
+  el.appendChild(d);
+  if (follow) el.scrollTop = el.scrollHeight;
+}
+function rerender(key) { $(key).innerHTML = ""; LOGS[key].filter((r) => passes(key, r)).forEach((r) => appendLine(key, r)); }
+function clearLog(key) { LOGS[key] = []; $(key).innerHTML = ""; }
+function saveLog(key) {
+  const txt = LOGS[key].map((r) => `${new Date(r.t * 1000).toISOString()} ${r.lvlName || ""} ${r.name ? "[" + r.name + "] " : ""}${r.text}`).join("\n");
+  download(`bench_${key}_${new Date().toISOString().replace(/[:.]/g, "-")}.log`, txt, "text/plain");
+}
+function download(name, text, type) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function onConsole(c) {
+  const cls = c.line.startsWith("$ ") ? "cmdline" : scanLine(c.line);
+  addLog("con", { t: c.t, text: (c.src === "bag" ? "[bag] " : "") + c.line, cls });
+}
+const LV = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40, FATAL: 50 };
+function onRosout(r) { addLog("ros", { t: r.t, name: r.name, text: r.msg, lvl: LV[r.level] ?? 20, lvlName: r.level, cls: r.level }); }
+function onAck(a) { addLog("acks", { t: a.t, text: `${a.ok ? "✓" : "✗"} ${a.cmd}: ${a.message}`, cls: a.ok ? "okline" : "failline" }); }
+
+// ───────────────────────── phases / params
+async function loadInfo() {
+  try { info = await api("/api/info"); } catch (e) { toast("could not load phases: " + e.message, "bad"); return; }
+  $("cfgPath").textContent = info.config; $("logDir").textContent = info.log_dir;
+  const sel = $("phase"), keep = sel.value || store.get("benchPhase", "p0_preflight");
+  sel.innerHTML = Object.entries(info.phases).map(([n, p]) => `<option value="${esc(n)}">${esc(n)}${p.flies ? "" : "  (no flight)"}</option>`).join("");
+  if (info.phases[keep]) sel.value = keep;
+  renderParams();
+}
+function renderParams() {
+  if (!info) return;
+  const ph = $("phase").value, tgt = $("target").value, p = info.phases[ph]?.params?.[tgt] || {};
+  store.set("benchPhase", ph);
+  $("params").innerHTML = Object.entries(p).map(([k, v]) =>
+    `<label for="pp_${esc(k)}">${esc(k)}</label><input type="text" id="pp_${esc(k)}" data-key="${esc(k)}" data-orig="${esc(JSON.stringify(v))}" value="${esc(JSON.stringify(v))}">`).join("")
+    || `<span class="empty">no parameters</span>`;
+  $("params").querySelectorAll("input").forEach((i) => i.addEventListener("input", () => { markChanged(i); syncBench(); }));
+  const hasFly = "fly" in p;
+  $("benchWrap").style.display = hasFly ? "" : "none";
+  $("bench").checked = hasFly && p.fly === false;
+  const s = info.safety?.[tgt] || {};
+  $("phaseHint").innerHTML = `${esc(HINTS[ph] || "")}<div class="muted" style="margin-top:4px;font-size:12px">Safety (${esc(tgt)}): take-off ${esc(s.takeoff ?? "?")}, autostart ${esc(s.autostart ?? "?")}, max_alt ${esc(s.max_alt ?? "?")} m, max_radius ${esc(s.max_radius ?? "?")} m, timeout ${esc(s.phase_timeout ?? "?")} s</div>`;
+  updateParamsNote();
+}
+function markChanged(i) { i.classList.toggle("changed", i.value.trim() !== i.dataset.orig); updateParamsNote(); }
+function updateParamsNote() {
+  const n = $("params").querySelectorAll("input.changed").length;
+  $("paramsNote").textContent = n ? `(${n} edited)` : "";
+  if (n) $("paramsBox").open = true;
+}
+function syncBench() { const f = $("pp_fly"); if (f) $("bench").checked = f.value.trim() === "false"; }
+function parseVal(s) { try { return JSON.parse(s); } catch { return s; } }
+function editedParams() {
+  const out = {};
+  $("params").querySelectorAll("input.changed").forEach((i) => { out[i.dataset.key] = parseVal(i.value.trim()); });
+  return out;
+}
+function willFly() {
+  const ph = $("phase").value, f = $("pp_fly");
+  return info?.phases[ph]?.flies && !(f && f.value.trim() === "false");
+}
+
+// ───────────────────────── results
+async function loadResults() {
+  let rows;
+  try { rows = await api("/api/results"); } catch (e) { return; }
+  $("resCount").textContent = `${rows.length} records`;
+  $("resBody").innerHTML = rows.map((r) => `<tr data-file="${esc(r.file)}"><td class="mono">${esc((r.start || "").replace("T", " "))}</td>
+    <td>${esc(r.phase)}</td><td>${esc(r.target)}</td><td>${badge(r.result, r.result === "PASS" ? "ok" : r.result === "FAIL" ? "bad" : "warn")}</td>
+    <td class="mono">${esc(r.duration_s ?? "")}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No records in the log dir yet.</td></tr>`;
+}
+async function openResult(file, tr) {
+  document.querySelectorAll("#resBody tr").forEach((r) => r.classList.toggle("sel", r === tr));
+  try { curRecord = { file, rec: await api("/api/results/" + encodeURIComponent(file)) }; }
+  catch (e) { toast(e.message, "bad"); return; }
+  $("resDetail").textContent = JSON.stringify(curRecord.rec, null, 2);
+  $("copyRow").disabled = $("saveJson").disabled = false;
+}
+function testLogRow(r) {
+  const rung = r.target === "sim" ? "sim" : r.takeoff ? r.takeoff : "bench";
+  const nums = (r.checks || []).map((c) => `${c.name}${c.value === null || c.value === undefined ? "" : "=" + JSON.stringify(c.value)}${c.ok ? "" : " ✗"}`).join(", ");
+  const what = [r.reason, ...(r.notes || [])].filter(Boolean).join("; ").replace(/\|/g, "/");
+  return `| | ${(r.start || "").slice(0, 10)} | ${r.phase} | ${rung} | ${r.result} | ${nums.replace(/\|/g, "/")} | | ${what} | |`;
+}
+function renderLastResult(r) {
+  const cls = r.result === "PASS" ? "ok" : r.result === "FAIL" ? "bad" : "warn";
+  const checks = (r.checks || []).map((c) => `<li>${badge(c.ok ? "ok" : "FAILED", c.ok ? "ok" : "bad")}<span>${esc(c.name)}</span><span>${esc(c.value === null || c.value === undefined ? "" : JSON.stringify(c.value))}</span></li>`).join("");
+  const metrics = Object.entries(r.metrics || {}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(JSON.stringify(v))}</dd>`).join("");
+  $("lastResult").className = "";
+  $("lastResult").innerHTML = `<div class="row">${badge(r.result, cls)}<b>${esc(r.phase)}</b><span class="muted">${esc(r.target)} · ${esc(r.start || "")} · ${esc(r.duration_s ?? "")} s</span></div>
+    ${r.reason ? `<div style="margin-top:6px;color:var(--bad)">${esc(r.reason)}</div>` : ""}
+    <ul class="checks">${checks}</ul>${metrics ? `<dl class="kv" style="margin-top:8px">${metrics}</dl>` : ""}
+    ${(r.notes || []).map((n) => `<div class="hint">${esc(n)}</div>`).join("")}
+    <div class="row" style="margin-top:8px"><button id="copyLastRow">Copy TEST_LOG.md row</button></div>`;
+  $("copyLastRow").onclick = () => copy(testLogRow(r));
+}
+function onResult(r) { renderLastResult(r); loadResults(); }
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied: paste it into src/skyscan_phases/TEST_LOG.md", "ok"); }
+  catch { prompt("Copy this row:", text); }
+}
+
+// ───────────────────────── wiring
+$("host").value = defaultHost();
+$("connect").onclick = connect;
+$("host").addEventListener("keydown", (e) => { if (e.key === "Enter") connect(); });
+$("themeBtn").onclick = () => {
+  const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const next = cur === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = next; store.set("benchTheme", next); drawZ();
+};
+if (store.get("benchTheme", "")) document.documentElement.dataset.theme = store.get("benchTheme", "");
+
+$("abort").onclick = () => cmd("phase_abort");
+$("phase").onchange = renderParams; $("target").onchange = renderParams;
+$("resetParams").onclick = renderParams;
+$("bench").onchange = () => {
+  const f = $("pp_fly"); if (!f) return;
+  f.value = $("bench").checked ? "false" : "true"; markChanged(f);
+};
+$("launch").onclick = async () => {
+  const ph = $("phase").value, tgt = $("target").value;
+  if (!ph) return;
+  if (tgt === "drone" && willFly() &&
+      !confirm(`${ph} FLIES on the real drone.\n\nProps on, area clear, pilot on the sticks with LOITER on the mode switch?`)) return;
+  await cmd("phase_launch", {
+    phase: ph, target: tgt, takeoff: $("takeoff").value, autostart: $("autostart").value, backend: $("backend").value,
+    with_qr: $("withQr").value, record: $("record").checked, params: editedParams(),
+  });
+};
+$("start").onclick = () => cmd("phase_start");
+$("stop").onclick = () => cmd("phase_stop");
+
+const gVals = () => ({ pitch: +$("gPitch").value, yaw: +$("gYaw").value });
+const gLabel = () => { $("gPitchV").textContent = $("gPitch").value + "°"; $("gYawV").textContent = $("gYaw").value + "°"; };
+let gTimer = null;
+["gPitch", "gYaw"].forEach((id) => $(id).addEventListener("input", () => {
+  gLabel();
+  if ($("gLive").checked && !gTimer) gTimer = setTimeout(() => { gTimer = null; cmd("gimbal", gVals()); }, 150);
+}));
+$("gSend").onclick = () => cmd("gimbal", gVals());
+document.querySelectorAll("[data-gimbal]").forEach((b) => b.onclick = () => {
+  const [p, y] = b.dataset.gimbal.split(",").map(Number); $("gPitch").value = p; $("gYaw").value = y; gLabel(); cmd("gimbal", { pitch: p, yaw: y });
+});
+$("wSend").onclick = () => cmd("winch_length", { length: +$("wLen").value });
+document.querySelectorAll("[data-winch]").forEach((b) => b.onclick = () => { $("wLen").value = b.dataset.winch; cmd("winch_length", { length: +b.dataset.winch }); });
+$("wRelease").onclick = () => { if (confirm("Fire the payload release?")) cmd("winch_release"); };
+$("bagStart").onclick = () => cmd("bag_start"); $("bagStop").onclick = () => cmd("bag_stop");
+
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".tabpanel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + b.dataset.tab));
+  store.set("benchTab", b.dataset.tab);
+  if (b.dataset.tab === "results") loadResults();
+});
+const savedTab = store.get("benchTab", ""); if (savedTab) document.querySelector(`.tabs [data-tab="${savedTab}"]`)?.click();
+document.querySelectorAll("[data-clear]").forEach((b) => b.onclick = () => clearLog(b.dataset.clear));
+document.querySelectorAll("[data-save]").forEach((b) => b.onclick = () => saveLog(b.dataset.save));
+$("conFilter").oninput = () => rerender("con"); $("rosFilter").oninput = () => rerender("ros"); $("rosLevel").onchange = () => rerender("ros");
+$("refreshResults").onclick = loadResults;
+$("resBody").onclick = (e) => { const tr = e.target.closest("tr[data-file]"); if (tr) openResult(tr.dataset.file, tr); };
+$("copyRow").onclick = () => curRecord && copy(testLogRow(curRecord.rec));
+$("saveJson").onclick = () => curRecord && download(curRecord.file, JSON.stringify(curRecord.rec, null, 2), "application/json");
+window.addEventListener("resize", drawZ);
+gLabel(); renderProc({ running: false, exit: null }); renderBag({ running: false });
+
+if ($("host").value) connect();
+</script>
+</body>
+</html>
