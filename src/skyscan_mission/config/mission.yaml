@@ -71,6 +71,6 @@ delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
   refine_time: 2.0             # s of hovering to average the QR position
   refine_pitch: null           # deg camera pitch while locating the code; null = search.camera_pitch.
-                               # Not -90: the winch line hangs at the image centre and hides the code
+                               # The drone hovers where the code is at the image centre for that pitch
   line_length: 5.6             # m of line to pay out (more than enough to touch down)
   timeout: 30.0

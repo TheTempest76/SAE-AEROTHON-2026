@@ -328,11 +328,11 @@ the skids.
   planned improvements are in [coverage_plans.md](coverage_plans.md).
 * **Locating the target before the drop** (`delivery.refine_pitch`, default = the search tilt):
   the drone hovers `alt / tan(tilt)` behind the code, facing it, so the code is at the image centre,
-  then averages the projected positions, and only then moves straight over it to lower. It does not
-  look straight down: the winch line under the drone hangs at the nadir, the centre of a
-  straight-down image, and a line across the code stops it decoding (the code is still *found*,
-  so `qr_candidates` keeps coming). If the hover point would be in a red buffer it looks from
-  another side. The touchdown timeout runs on ROS time, so a slow sim does not cut it short.
+  then averages the projected positions, and only then moves straight over it to lower (with a
+  straight-down camera the hover point is right above the code). If the hover point would be in a
+  red buffer it looks from another side. The touchdown timeout runs on ROS time, so a slow sim does
+  not cut it short. (The sim's camera images no longer show MuJoCo's rangefinder ray: drawn from the
+  drone to the ground, it crossed any code right below a straight-down camera and stopped it decoding.)
 * **Detector CPU**: both detectors call `cv2.setNumThreads(cv_threads)` (default 1). OpenCV's thread
   pool gives no speed-up at 1280×720 / 10 Hz but kept every core busy (about 200 % per detector)
   and starved the sim; on the Jetson it would starve the flight stack.

@@ -555,9 +555,8 @@ class DemoMission(Node):
                 break
         yaw = math.atan2(fwd[1], fwd[0])
         # Locate the code: hover so it sits in the image centre, average fresh detections, repeat; climb
-        # if it is not in view. Not straight down: the winch line / payload under the drone points at the
-        # nadir, which is the image centre in a straight-down view, and crossing the code it stops it
-        # decoding. With the camera tilted the drone hovers alt / tan(tilt) behind the code instead.
+        # if it is not in view. With a tilted camera that is alt / tan(tilt) behind the code (facing it);
+        # with a straight-down camera (refine_pitch -90) right above it.
         seen = 0
         for alt in (dl["drop_alt"], dl["drop_alt"], self.cfg["search"]["alt"], dl["drop_alt"]):
             back = alt / math.tan(math.radians(abs(pitch))) if abs(pitch) < 89.0 else 0.0

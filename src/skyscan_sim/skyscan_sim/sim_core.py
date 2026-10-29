@@ -339,7 +339,11 @@ class SkyScanSim:
         if self._renderer is None:
             cam = self.drone_cfg["gimbal"]["camera"]
             self._renderer = mujoco.Renderer(self.model, cam["height"], cam["width"])
-        self._renderer.update_scene(self.data, camera=self.cam_id)
+            # what a real camera sees: no rangefinder rays (MuJoCo draws them as a yellow line from
+            # the drone to the ground, right across a code below it in a straight-down view)
+            self._scene_opt = mujoco.MjvOption()
+            self._scene_opt.flags[mujoco.mjtVisFlag.mjVIS_RANGEFINDER] = 0
+        self._renderer.update_scene(self.data, camera=self.cam_id, scene_option=self._scene_opt)
         return self._renderer.render()
 
     def close(self):
