@@ -93,6 +93,50 @@ def p3_qr_read(r, p):
     r.expect("decode_rate", rate >= p["min_rate"], round(rate, 3))
 
 
+def p3b_qr_fetch(r, p):
+    """Hover, fly straight ahead until a QR is decoded, confirm it, send the text to the laptop, come back."""
+    r.v.gimbal(p["camera_pitch"])
+    r.takeoff(p["alt"])
+    r.goto(0.0, 0.0, p["alt"], settle=1.0, speed_tol=0.3)
+    r.hold(p["hover"])
+    yaw = r.heading(p["heading"])
+    fwd = np.array([math.cos(yaw), math.sin(yaw)])
+    start = r.v.pos.copy()
+    want = p.get("expect_data") or None
+    t0 = time.monotonic()
+    # carrot along the heading at `speed`; stop as soon as a code is decoded
+    text, k, t_prev = None, 0.0, time.monotonic()
+    while k < p["max_distance"]:
+        r.check()
+        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        if reads:
+            text = reads[0]
+            break
+        now = time.monotonic()
+        k = min(p["max_distance"], k + p["speed"] * (now - t_prev))
+        t_prev = now
+        r.v.set_position(np.r_[start[:2] + fwd * k, start[2]], yaw)
+        time.sleep(0.05)
+    travelled = float(np.linalg.norm(r.v.pos[:2] - start[:2]))
+    r.v.set_position(r.v.pos, yaw)  # stop here
+    if text is None:  # reached max_distance: hover a moment in case it was just coming into view
+        r.sleep(2.0)
+        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        text = reads[0] if reads else None
+    if text is not None:
+        # hold and keep reading for `confirm` s; report the text read most often
+        r.sleep(p["confirm"])
+        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        text = max(set(reads), key=reads.count)
+        r.send_text(text)
+        r.metric("decoded_text", text)
+        r.metric("reads", len(reads))
+    r.metric("found_after_m", round(travelled, 2))
+    r.expect("qr_decoded", text is not None, text)
+    # come back to the start point, facing the way we flew out (the runner then lands / holds)
+    r.goto(0.0, 0.0, p["alt"], heading=p["heading"], tol=0.3, speed=p["speed"])
+
+
 def p4_qr_locate(r, p):
     """QR 'locating': map position from the detector vs the measured position, from several viewpoints."""
     qx, qy = p["qr_offset"]
@@ -194,6 +238,7 @@ PHASES = {
     "p1_hover": (p1_hover, True),
     "p2_box": (p2_box, True),
     "p3_qr_read": (p3_qr_read, True),
+    "p3b_qr_fetch": (p3b_qr_fetch, True),
     "p4_qr_locate": (p4_qr_locate, True),
     "p5_obstacle_stop": (p5_obstacle_stop, True),
     "p6_winch": (p6_winch, True),

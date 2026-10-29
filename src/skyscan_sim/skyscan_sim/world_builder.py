@@ -154,7 +154,16 @@ def _build_corridor(ctx, o):
     yaw = o.get("heading", 0.0)
     q = _quat_yaw(yaw)
     mid = p0 + u * L / 2
-    _flat(ctx, f"{o['name']}_floor", mid, [L, w], o["floor_rgba"], yaw)
+    if o.get("floor_rgba"):
+        _flat(ctx, f"{o['name']}_floor", mid, [L, w], o["floor_rgba"], yaw)
+    em = o.get("entrance_marker")
+    if em:
+        # cloth laid across the corridor at one mouth, `depth` m deep along the corridor
+        dep = em.get("depth", 1.0)
+        c = p0 + u * (dep / 2 if em.get("end", "start") == "start" else L - dep / 2)
+        _flat(ctx, f"{o['name']}_entrance", c, [dep, w], em.get("rgba", [0.08, 0.20, 0.85, 1]), yaw)
+        ctx.markers.append({"type": "zone", "name": f"{o['name']}_entrance", "center": c.tolist(),
+                            "size": [dep, w], "yaw": yaw})
     wall_rgba = o.get("wall_rgba", [0.3, 0.3, 0.3, 0.3])
     wb = ctx.doc.worldbody
     for side, sgn in (("left", 1), ("right", -1)):

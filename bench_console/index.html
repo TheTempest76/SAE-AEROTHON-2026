@@ -155,12 +155,16 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
       <div class="muted" style="font-size:12px">z, last 60 s</div>
     </section>
     <section class="card">
-      <h2><span class="dot" id="camDot"></span>Camera &amp; QR<span class="age" id="camAge">–</span></h2>
+      <h2><span class="dot" id="camDot"></span>Camera, QR &amp; zones<span class="age" id="camAge">–</span></h2>
       <dl class="kv">
         <dt>camera_info rate</dt><dd id="camFps">–</dd>
         <dt>last QR</dt><dd id="qrData">–</dd>
         <dt>QR world (x, y)</dt><dd id="qrWorld">–</dd>
         <dt>QR seen</dt><dd id="qrAge">–</dd>
+        <dt>colour zones</dt><dd id="zoneData">–</dd>
+        <dt>phase QR text</dt><dd id="phaseQr" style="font-weight:600">–</dd>
+        <dt>phase QR sent</dt><dd id="phaseQrAge">–</dd>
+        <dt>zones seen</dt><dd id="zoneAge">–</dd>
       </dl>
     </section>
     <section class="card">
@@ -350,7 +354,13 @@ function connect() {
   es.addEventListener("rosout", (e) => onRosout(JSON.parse(e.data)));
   es.addEventListener("ack", (e) => onAck(JSON.parse(e.data)));
   es.addEventListener("result", (e) => onResult(JSON.parse(e.data)));
+  es.addEventListener("qr_text", (e) => onQrText(JSON.parse(e.data)));
   es.addEventListener("proc", (e) => onProc(JSON.parse(e.data)));
+}
+function onQrText(d) {
+  $("phaseQr").textContent = d.text;
+  $("phaseQrAge").textContent = new Date(d.t * 1000).toLocaleTimeString();
+  toast(`QR read by the drone: ${d.text}`, "ok");
 }
 function setLink(cls, text) { $("linkDot").className = "dot " + cls; $("linkText").textContent = text; }
 setInterval(() => {
@@ -412,6 +422,10 @@ function onTelemetry(t) {
     const w = t.qr[0].world; $("qrWorld").textContent = w ? `${fmt(w[0])}, ${fmt(w[1])} m` : "no pose";
   }
   $("qrAge").textContent = t.qr_age === null ? "never" : ageText(t.qr_age) + " ago";
+  if (t.zones && t.zones.length) {
+    $("zoneData").textContent = t.zones.map((d) => `${d.color} ${fmt(d.area_m2, 1)} m² @ ${fmt(d.center[0])}, ${fmt(d.center[1])}`).join(" | ");
+  }
+  $("zoneAge").textContent = t.zones_age == null ? "never" : ageText(t.zones_age) + " ago";
 
   const rs = Object.entries(t.ranges || {}).sort();
   if (rs.length) {

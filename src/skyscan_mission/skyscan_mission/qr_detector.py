@@ -2,7 +2,10 @@
 
 Subscribes  /skyscan/camera/image_raw, /skyscan/camera/camera_info, /skyscan/camera/pose
 Publishes   /skyscan/perception/qr   std_msgs/String JSON list of
-            {"data": str, "pixel": [u, v], "corners": [[u, v] x4], "world": [x, y] | null, "t": float}
+            {"data": str, "pixel": [u, v], "pixel_norm": [u/W, v/H], "corners": [[u, v] x4],
+             "world": [x, y] | null, "t": float}
+            /skyscan/perception/qr_candidates   same, for codes found but NOT decoded (no "data"),
+            so the mission can slow down to read them
 
 "world" is where the QR centre ray hits the ground plane z = ground_z in the map frame,
 using the camera pose *at the image timestamp* (message_filters time sync). Works the same
@@ -40,6 +43,10 @@ class QrDetector(Node):
         self.declare_parameter("ground_z", 0.0)
         self.declare_parameter("show", False)
         self.declare_parameter("sync_slop", 0.03)  # s, image <-> pose
+        # OpenCV's own thread pool brings nothing at 1280x720 / 10 Hz (measured: same ms per frame on
+        # 1 thread as on 16) but keeps every core busy, which starves the sim / the other nodes.
+        self.declare_parameter("cv_threads", 1)
+        cv2.setNumThreads(self.get_parameter("cv_threads").value)
         self.K = None
         self.det = cv2.QRCodeDetector()
         self._latest = None
@@ -53,6 +60,7 @@ class QrDetector(Node):
             [sub_img, sub_pose], queue_size=20, slop=self.get_parameter("sync_slop").value)
         self.sync.registerCallback(self.on_pair)
         self.pub = self.create_publisher(String, "/skyscan/perception/qr", 10)
+        self.pub_cand = self.create_publisher(String, "/skyscan/perception/qr_candidates", 10)
         threading.Thread(target=self._worker, daemon=True).start()
 
     def on_info(self, m):
@@ -86,17 +94,21 @@ class QrDetector(Node):
         img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY) if img.shape[2] == 3 else img[..., 0]
         ok, datas, pts, _ = self.det.detectAndDecodeMulti(gray)
-        out = []
-        if ok:
+        out, cand = [], []
+        if pts is not None and len(pts):
             t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
-            for data, quad in zip(datas, pts):
-                if not data:
-                    continue
+            for data, quad in zip(datas if ok else [""] * len(pts), pts):
                 c = quad.mean(axis=0)
-                out.append({"data": data, "pixel": c.tolist(), "corners": quad.tolist(),
-                            "world": self.project(c, pose), "t": t})
+                d = {"pixel": c.tolist(), "pixel_norm": [float(c[0]) / m.width, float(c[1]) / m.height],
+                     "corners": quad.tolist(), "world": self.project(c, pose), "t": t}
+                if data:
+                    out.append({"data": data, **d})
+                else:
+                    cand.append(d)
         if out:
             self.pub.publish(String(data=json.dumps(out)))
+        if cand:
+            self.pub_cand.publish(String(data=json.dumps(cand)))
         if self.get_parameter("show").value:
             vis = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
             for d in out:

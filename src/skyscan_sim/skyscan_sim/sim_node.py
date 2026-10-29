@@ -17,7 +17,7 @@ Published
   /skyscan/camera/pose                   geometry_msgs/PoseStamped  optical frame in map
   /skyscan/winch/state                   std_msgs/String  JSON
   /skyscan/payload/pose                  geometry_msgs/PoseStamped
-  /skyscan/sim/events                    std_msgs/String  JSON (collisions, delivery result)
+  /skyscan/sim/events                    std_msgs/String  JSON (collisions, red-zone overflights, delivery result)
   /clock, /tf
 Subscribed
   /mavros/setpoint_position/local        geometry_msgs/PoseStamped
@@ -143,6 +143,7 @@ class SimNode(Node):
         # arena description for mission / rviz tooling (the ground truth layout)
         self.pub_arena.publish(String(data=json.dumps({"markers": self.sim.info["markers"], "arena": a})))
         self._n_events = 0
+        self._n_red = 0
 
     # ---------------------------------------------------------------- callbacks
     def on_pos_sp(self, msg):
@@ -300,6 +301,9 @@ class SimNode(Node):
         while self._n_events < len(self.sim.collisions):
             self._event({"type": "collision", **self.sim.collisions[self._n_events]})
             self._n_events += 1
+        while self._n_red < len(self.sim.red_incursions):
+            self._event({"type": "red_zone", **self.sim.red_incursions[self._n_red]})
+            self._n_red += 1
 
     def publish_camera(self):
         img = self.sim.render_camera()

@@ -87,6 +87,8 @@ class SkyScanSim:
         self.step_count = 0
         self.collisions = []
         self._in_contact = set()
+        self.red_incursions = []
+        self._in_red = set()
         self._gust = np.zeros(3)
         self._range0 = None
         self._range0 = self._raw_range()
@@ -286,6 +288,18 @@ class SkyScanSim:
         for pair in now - self._in_contact:
             self.collisions.append({"t": d.time, "drone_geom": pair[0], "hit": pair[1]})
         self._in_contact = now
+        # flying over a red (no-fly) zone counts as an incursion, logged once per entry
+        p = d.xpos[self.body][:2]
+        inside = set()
+        for mk in self.info["markers"]:
+            if mk["type"] == "zone" and mk["name"].startswith("red_zone"):
+                a = math.radians(mk.get("yaw", 0.0))
+                rel = _rot_z(-a)[:2, :2] @ (p - np.array(mk["center"]))
+                if np.all(np.abs(rel) <= np.array(mk["size"]) / 2):
+                    inside.add(mk["name"])
+        for name in inside - self._in_red:
+            self.red_incursions.append({"t": d.time, "zone": name, "pos": p.round(2).tolist()})
+        self._in_red = inside
 
     def step(self, n=1):
         for _ in range(n):

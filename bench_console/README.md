@@ -19,6 +19,10 @@ python3 ~/skyscan_ws/bench_console/jetson_agent.py        # --port 8765 --bind 0
 open http://<jetson-ip>:8765
 ```
 
+To run the agent on the laptop instead (with the sim, or listening to the Jetson over the same
+ROS_DOMAIN_ID), use `bench_console/run_local.sh` (`start` / `stop` / `status`). It keeps running after
+the terminal closes and logs to `~/skyscan_test_logs/bench_console.out`.
+
 You can also open `index.html` directly from the laptop's checkout and type the Jetson address in the
 header. The address is remembered, and `?host=<ip>:8765` works too.
 
@@ -28,7 +32,7 @@ header. The address is remembered, and `?host=<ip>:8765` works too.
 |---|---|
 | Header | Link status, **ABORT** (`/skyscan/phase/abort` → LAND), light/dark toggle |
 | Flight controller, Pose | `/skyscan/fc/state` (armed, mode, EKF, AGL), `/mavros/local_position/pose` + a 60 s altitude trace. The dots go green / amber / red with message age |
-| Camera & QR | `camera_info` rate, last `/skyscan/perception/qr` decode and its map position |
+| Camera, QR & zones | `camera_info` rate, last `/skyscan/perception/qr` decode and its map position, last `/skyscan/perception/zones` red / green / blue blobs (area, map centre) |
 | Range sensors | Every `/skyscan/range/*` topic, discovered automatically, as a bar. Use it for the p5 "walk the drone at a wall" check |
 | Phase test | Pick a phase from `phases.yaml`, choose target / take-off / autostart / backend / QR detector / bag, then **Launch**. **Start** calls `/skyscan/phase/start` and pulses when the runner is waiting for it. **Stop process** sends SIGINT. `[ok]` / `[FAILED]` checks and the final PASS / FAIL / ABORT appear live |
 | Parameters | The phase's merged parameters for the target, editable. Edited values go into a copy of phases.yaml (`log_dir/.bench_*.yaml`) as `overrides.<target>.<phase>`. They also end up in the result JSON. The **bench (fly: false)** box sets `fly` for p3 / p6 |

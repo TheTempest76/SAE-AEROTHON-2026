@@ -49,10 +49,10 @@ What the demo does (≈100 s of flight; verified headless with ArduCopter 4.7.2 
 |---|---|---|
 | 1 Lift off | arm in GUIDED, NAV_TAKEOFF to 2 m | ✔ (EKF ready ~45 s after SITL boot) |
 | 2 Scan & get the target | hover over *Target A*, decode QR `SKYSCAN TARGET:T4` | read `T4` |
-| 3 Forward lap | fly the green corridor at 1.6 m, 1.5 m/s | no contact |
-| 4 Search | lawn-mower over the 40×30 m field at 6 m, decode every QR | T4 spotted, located to ~1 cm |
+| 3 Forward lap | find the forward corridor by the green cloth at its entrance, fly it at 1.6 m, 1.5 m/s | no contact |
+| 4 Search | lawn-mower inside the delivery-zone geofence at 6 m from the corner nearest the corridor exit; every QR is compared with Target A, others skipped; red zones never overflown | T4 spotted, located to ~1 cm, no red-zone events |
 | 5 Deliver | centre over T4 at 5 m, lower the payload on the winch, release on touchdown | payload 5 cm from the T4 centre (stand-in: 6.5 mm) |
-| 6 Return lap | slalom through the 3 obstacles in the orange corridor | no contact |
+| 6 Exit corridor | turn round, find the 11.5 ft exit corridor by the blue cloth at its mouth, slalom through its 3 obstacles | mouth located to 9 cm, no contact |
 | 7 Land | back to the pad, LAND, auto-disarm | ✔ |
 
 Keyboard teleop in `ros2 run skyscan_sim view`: **Home** arm+takeoff, **End** land, **arrows** move 1 m,
@@ -184,7 +184,8 @@ Physics details:
   The winch moves that limit at `speed` m/s.
 * **Release** removes the length limit and hides the line, so the payload is free. The sim
   then reports where it landed, the nearest QR marker, the distance to it, and whether it is
-  inside the red zone (`/skyscan/sim/events`).
+  inside the red zone (`/skyscan/sim/events`). Flying over a `red_zone*` zone is also reported
+  there as a `red_zone` event, once per entry.
 * Reeling fully back in re-latches the weld.
 
 ### 3.4 Autopilot: ArduPilot SITL (default) or the stand-in controller
@@ -278,6 +279,7 @@ mission nodes connect to MAVROS instead of the sim:
 | `/skyscan/winch/cmd_length`, `/skyscan/winch/release`, `/skyscan/winch/state` | Float32 / Trigger / String(JSON) | sim | your winch driver node (servo / GPIO / MAVLink `DO_SET_SERVO`) |
 | `/skyscan/camera/image_raw`, `camera_info`, `pose` | Image / CameraInfo / PoseStamped | sim renders | A8 mini RTSP → image node; pose from vehicle pose + gimbal attitude |
 | `/skyscan/perception/qr` | String (JSON list) | qr_detector | same node on the Jetson |
+| `/skyscan/perception/zones` | String (JSON list) | zone_detector (red zones, green / blue corridor cloths) | same node on the Jetson |
 | `/skyscan/range/<name>` | Range | sim (rays, `drone.yaml → sensors.range_sensors`) | ultrasonic / lidar driver node |
 | `/skyscan/phase/result`, `/skyscan/phase/start`, `/skyscan/phase/abort` | String (JSON) / Trigger / Trigger | skyscan_phases | skyscan_phases |
 | `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout) | — |
@@ -300,6 +302,47 @@ the skids.
   and camera pose are paired by timestamp with `message_filters.ApproximateTimeSynchronizer`,
   and decoding runs in a worker thread on the newest pair. Both matter: without them the
   estimate was 3.8 m off at 4 m/s.
+* **`zone_detector`**: HSV thresholds for red (no-fly zones), green (forward-corridor entrance cloth) and blue (exit-corridor cloth), a
+  morphological opening to drop QR modules and specks, then each blob outline is projected to the
+  ground like the QR centres. Tune the thresholds (`colors_json` parameter) on real footage.
+* **`search.py`** (no ROS): `DeliveryZone` (geofence from 4 corners, `frame: local` metres or
+  `frame: gps` lat/lon + `origin_gps`), lawn-mower lanes from a chosen corner parallel to its
+  longer edge, and `RedMap`, an occupancy grid of the red seen so far, inflated by `red_zone.buffer`.
+* **Search speed**: cruise `search.speed` (4 m/s, the ArduPilot `WPNAV_SPEED` cap), slowing to
+  `qr_slow_speed` while a QR that `qr_detector` found but could not decode yet
+  (`/skyscan/perception/qr_candidates`) is in the middle `qr_centre` of the image. Codes already read
+  never slow it down again. The carrot runs at most `max_lead` ahead of the drone, so slow-downs and
+  stops take effect at once.
+* **Lane spacing** (`search.readable_fraction`, `lane_overlap`): from camera_info, search altitude and
+  camera pitch, the strip across the lane in which a QR can be read. Lanes are spaced to it with
+  overlap, and the edge lanes sit half a strip inside the fence. Measure `readable_fraction` on the
+  real GoPro.
+* **Search with red zones** (`mission.yaml → delivery_zone, search, red_zone`): lanes are flown
+  facing the direction of travel with the camera tilted forward (`camera_pitch`). If buffered red
+  shows up within `lookahead` ahead, the drone stops (reversing if it is already too close). The
+  first time a lane meets a red zone, the drone **circles it** at `buffer + ring_offset`, turning back
+  where the ring would leave the geofence. That maps the whole zone and covers the strip beside it
+  that cut lanes would miss. Lanes then stop at the zone, the parts beyond it are queued and swept
+  once a full lane has passed it, and moves between lanes go round known red (direct, an L, or via
+  the geofence corners). Coverage can be measured with `tools/coverage/` (see its README); further
+  planned improvements are in [coverage_plans.md](coverage_plans.md).
+* **Locating the target before the drop** (`delivery.refine_pitch`, default = the search tilt):
+  the drone hovers `alt / tan(tilt)` behind the code, facing it, so the code is at the image centre,
+  then averages the projected positions, and only then moves straight over it to lower. It does not
+  look straight down: the winch line under the drone hangs at the nadir, the centre of a
+  straight-down image, and a line across the code stops it decoding (the code is still *found*,
+  so `qr_candidates` keeps coming). If the hover point would be in a red buffer it looks from
+  another side. The touchdown timeout runs on ROS time, so a slow sim does not cut it short.
+* **Detector CPU**: both detectors call `cv2.setNumThreads(cv_threads)` (default 1). OpenCV's thread
+  pool gives no speed-up at 1280×720 / 10 Hz but kept every core busy (about 200 % per detector)
+  and starved the sim; on the Jetson it would starve the flight stack.
+* **Forward corridor** (`mission.yaml → entry_corridor`): after Target A the drone climbs to `alt`,
+  looks from `standoff` m before `expected` along `approach_heading` (then the `sweep` offsets) for a
+  green blob whose long side matches the corridor width, averages its pose and flies in from it.
+* **Exit corridor** (`mission.yaml → exit_corridor`): after the drop the drone climbs, turns
+  towards `expected`, and looks from `standoff` m inside the field (then `sweep` offsets along the
+  edge) for a blue blob whose long side matches the corridor width. Its pose gives the mouth and
+  heading; the obstacle layout still comes from `arena.yaml` (TODO).
 * **`demo_mission`**: the 7-step script in the table in §1. Read it as a *baseline*: it is linear,
   with timeouts, and has no recovery behaviours.
 
@@ -371,6 +414,7 @@ return False and lands. With `land=False` it only stops the setpoints, for when 
 | I want to… | Edit |
 |---|---|
 | Move a QR, change its content or colour, resize the red zone | `src/skyscan_sim/config/arena.yaml` |
+| Delivery-zone geofence corners (map metres or GPS), search lanes, red-zone buffer, exit search | `src/skyscan_mission/config/mission.yaml` (keep `delivery_zone` matching the `field` zone in the sim) |
 | Change corridor size, add or move obstacles | the `corridor` objects in `arena.yaml` (`obstacles: along / side / depth / thickness`) |
 | Add poles, boxes, extra zones | add `type: box / cylinder / zone / qr` entries to `arena.yaml` |
 | Add a new object *type* | write `_build_<type>()` in `world_builder.py` and add it to `BUILDERS` |
@@ -454,8 +498,8 @@ field 40 × 30 m, payload lowered from 5 m. **Everything else was scaled off the
 |---|---|---|
 | Take-off/landing zone | (0, 0) | 3 × 8 m |
 | Target A QR | (3.2, 0) | 1.0 m |
-| Green corridor (forward) | x 5.5 → 15.5, y = +2.5 | 10 × 3.5 × 3.05 m, net walls + roof |
-| Orange corridor (return) | x 5.5 → 15.5, y = −2.5 | same, with 3 black obstacles at 1.6 m (south, 2.2 m deep), 4.75 m (north, 1.9 m), 8.4 m (south, 1.9 m) from the west end |
+| Forward corridor | x 5.5 → 15.5, y = +2.5 | 10 × 3.5 × 3.05 m, net walls + roof, no coloured floor, green cloth 1 m deep across its west (entrance) mouth |
+| Exit corridor (return) | x 5.5 → 15.5, y = −2.5 | 10 × 3.505 m (11.5 ft) × 3.05 m, no coloured floor, blue cloth 1 m deep across its east (field-side) mouth, 3 black obstacles at 1.6 m (south, 2.2 m deep), 4.75 m (north, 1.9 m), 8.4 m (south, 1.9 m) from the west end |
 | Field | (35.5, 0) | 40 × 30 m |
 | Red zone | (42.9, 2.4) | 11 × 7.6 m |
 | QR markers T1…T5 | (22.2, 10.6), (48.8, 11.0), (23.0, −3.2), (32.6, −11.1), (43.4, −7.9) | 1.5 m |

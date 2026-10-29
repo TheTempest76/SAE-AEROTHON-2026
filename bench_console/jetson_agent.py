@@ -10,7 +10,8 @@ Standard library + rclpy only (no pip installs), so it runs on a stock Jetson im
 
 HTTP API (everything the UI does goes through here, so it can be scripted with curl too):
     GET  /                        the UI (index.html next to this file)
-    GET  /events                  Server-Sent Events: telemetry (5 Hz), rosout, console, proc, result
+    GET  /events                  Server-Sent Events: telemetry (5 Hz), rosout, console, proc, result,
+                                  qr_text (text a phase decoded, /skyscan/phase/qr_text)
     GET  /api/info                phases, their merged drone/sim parameters, safety blocks
     GET  /api/results             phase result records in log_dir, newest first
     GET  /api/results/<file>      one record
@@ -174,6 +175,7 @@ class Agent(Node):
         self.winch, self.winch_rx = {}, 0.0
         self.cam_times = collections.deque(maxlen=400)
         self.qr, self.qr_rx = None, 0.0
+        self.zones, self.zones_rx = None, 0.0
         self.ranges = {}  # topic -> (range, min, max, rx)
         self.result = None
         self.phase = Proc(hub, "phase")
@@ -186,7 +188,9 @@ class Agent(Node):
         self.create_subscription(String, "/skyscan/winch/state", self._on_winch, be)
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info", self._on_cam, be)
         self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, be)
+        self.create_subscription(String, "/skyscan/perception/zones", self._on_zones, be)
         self.create_subscription(String, "/skyscan/phase/result", self._on_result, latched)
+        self.create_subscription(String, "/skyscan/phase/qr_text", self._on_qr_text, latched)
         self.create_subscription(Log, "/rosout", self._on_rosout, QoSProfile(depth=200))
         self.range_subs = {}
         self.pub_gimbal = self.create_publisher(Vector3, "/skyscan/gimbal/cmd", 10)
@@ -217,6 +221,15 @@ class Agent(Node):
             self.qr, self.qr_rx = dets, time.time()
             self.hub.emit("qr", {"t": self.qr_rx, "dets": dets}, keep=False)
 
+    def _on_zones(self, m):
+        dets = json.loads(m.data)
+        if dets:  # outlines are long; the UI only needs colour, size and centre
+            self.zones = [{k: d[k] for k in ("color", "area_m2", "center", "edge")} for d in dets]
+            self.zones_rx = time.time()
+
+    def _on_qr_text(self, m):  # text a phase decoded (p3b_qr_fetch), kept for late joiners
+        self.hub.emit("qr_text", {"t": time.time(), "text": m.data})
+
     def _on_result(self, m):
         self.result = json.loads(m.data)
         self.hub.emit("result", self.result)
@@ -246,6 +259,7 @@ class Agent(Node):
             "winch": self.winch, "winch_age": age(self.winch_rx),
             "cam_fps": round(len(cams) / 2.0, 1), "cam_age": age(self.cam_times[-1] if self.cam_times else 0),
             "qr": self.qr, "qr_age": age(self.qr_rx),
+            "zones": self.zones, "zones_age": age(self.zones_rx),
             "ranges": {k: {"range": v[0], "min": v[1], "max": v[2], "age": age(v[3])} for k, v in self.ranges.items()},
             "phase": self.phase.status(), "bag": self.bag.status(),
         }, keep=False)

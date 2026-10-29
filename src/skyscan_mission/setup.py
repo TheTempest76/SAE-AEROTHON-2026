@@ -23,6 +23,8 @@ setup(
     entry_points={
         "console_scripts": [
             "qr_detector = skyscan_mission.qr_detector:main",
+            "zone_detector = skyscan_mission.zone_detector:main",
+            "fixed_camera = skyscan_mission.fixed_camera:main",
             "demo_mission = skyscan_mission.demo_mission:main",
         ],
     },

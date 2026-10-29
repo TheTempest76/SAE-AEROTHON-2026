@@ -9,22 +9,68 @@ scan:
   fallback_target: T4          # used if Target A cannot be read
 
 corridor_alt: 1.6              # corridor is 3.05 m high
-corridor_forward: corridor_forward   # names from arena.yaml
-corridor_return: corridor_return
 corridor_margin: 1.5           # m before / after each corridor end
 obstacle_clearance: 0.7        # m before / after each obstacle face
 corridor_speed: 1.5            # m/s inside the corridors
 
-search:
-  field_center: [35.5, 0.0]
-  field_size: [40.0, 30.0]
-  alt: 6.0                     # 6 m: ~11 x 6 m camera footprint, QR ~170 px wide
-  lane_spacing: 8.0
-  margin: 4.0
-  timeout: 150.0
+entry_corridor:                # found after Target A by the green cloth across its entrance
+  name: corridor_forward       # arena.yaml corridor: obstacle layout (TODO(real mission): perception)
+  expected: [5.5, 2.5]         # rough entrance, same frame as delivery_zone
+  approach_heading: 0.0        # deg, rough direction into the corridor (map frame)
+  alt: 5.0                     # m to look from (above the 3.05 m roof)
+  width: 3.5                   # a green blob is the cloth if its long side is 0.6..1.5 x this
+  cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the entrance
+  standoff: 3.0                # m before the entrance to look at the cloth from
+  sweep: [2.0, -2.0, 4.0, -4.0]  # m sideways to try if the cloth is not in view
+  refine_time: 2.0             # s of hovering to average the cloth pose
+
+# Geofence of the delivery zone: its four corners, in any order. The search never leaves it.
+delivery_zone:
+  frame: local                 # local: [x, y] m in the map frame | gps: [lat, lon] deg
+  origin_gps: null             # gps only: [lat, lon] of the take-off point (= map origin)
+  corners:
+    - [15.5, -15.0]
+    - [55.5, -15.0]
+    - [55.5, 15.0]
+    - [15.5, 15.0]
+
+search:                        # lawn-mower from the zone corner nearest the corridor exit
+  alt: 6.0                     # 6 m: ~11 m wide camera footprint, QR ~170 px wide
+  camera_pitch: -75.0          # deg; tilted forward so a red zone is seen before the drone reaches it
+  lane_spacing: 8.0            # m, upper bound; with camera_info the spacing comes from the readable strip
+  readable_fraction: 0.5       # middle part of the image width where a QR is reliably read at speed
+                               # (measure it on the real GoPro: hover/pass over a printed QR)
+  lane_overlap: 0.2            # lanes = readable strip x (1 - overlap) apart
+  margin: 4.0                  # m inside the geofence, upper bound (capped at half the readable strip)
+  speed: 4.0                   # m/s cruise (ArduPilot WPNAV_SPEED caps it: 400 cm/s in SITL)
+  qr_slow_speed: 1.0           # m/s while an unread QR is near the image centre
+  qr_centre: 0.5               # centre window, fraction of the image width / height
+  qr_slow_hold: 1.0            # s to stay slow after the QR leaves the window
+  max_lead: 4.0                # m the carrot may run ahead of the drone (ArduPilot plans to stop at it:
+                               # needs >= speed^2 / (2 * WPNAV_ACCEL) = 3.2 m at 4 m/s)
+  timeout: 400.0
+
+red_zone:                      # seen by zone_detector, never flown over
+  buffer: 1.5                  # m kept between the drone and any red seen
+  lookahead: 4.0               # m: buffered red this close ahead -> stop and back off (4 m/s needs ~3.2 m to stop)
+  backoff: 1.0                 # m short of the buffered edge where the drone stops (reverses if past it)
+  ring_offset: 0.5             # m outside the buffer to circle a red zone at (first time a lane meets it)
+  ring_step: 6.0               # m, longest straight hop along the ring
+  ring_fence_margin: 1.0       # m: the ring turns back where it would come closer to the geofence
+
+exit_corridor:                 # found after the drop by its blue entrance cloth
+  name: corridor_return        # arena.yaml corridor: obstacle layout (TODO(real mission): perception)
+  expected: [15.5, -2.5]       # rough field-side mouth, same frame as delivery_zone
+  width: 3.505                 # 11.5 ft; a blue blob is the cloth if its long side is 0.6..1.5 x this
+  cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the mouth
+  standoff: 3.0                # m into the field from the mouth to look at the cloth from
+  sweep: [4.0, -4.0, 8.0, -8.0]  # m along the zone edge to try if the cloth is not in view
+  refine_time: 2.0             # s of hovering to average the cloth pose
 
 delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
   refine_time: 2.0             # s of hovering to average the QR position
+  refine_pitch: null           # deg camera pitch while locating the code; null = search.camera_pitch.
+                               # Not -90: the winch line hangs at the image centre and hides the code
   line_length: 5.6             # m of line to pay out (more than enough to touch down)
   timeout: 30.0

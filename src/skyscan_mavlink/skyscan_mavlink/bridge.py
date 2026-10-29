@@ -114,19 +114,31 @@ class MavlinkBridge(Node):
     def connect(self):
         conn = self.get_parameter("connection").value
         self.get_logger().info(f"connecting to {conn} ...")
+        # Keep ONE connection and wait on it: SITL only sends heartbeats once it is getting physics
+        # frames, and serves a single client per port, so opening a new socket every few seconds
+        # leaves it talking to an abandoned one while we listen on another.
+        m, waited = None, 0
         while rclpy.ok():
             try:
-                m = mavutil.mavlink_connection(conn, baud=self.get_parameter("baud").value,
-                                               source_system=255, source_component=191, autoreconnect=True)
-                hb = m.wait_heartbeat(timeout=5)
-                if hb:
+                if m is None:
+                    m = mavutil.mavlink_connection(conn, baud=self.get_parameter("baud").value,
+                                                   source_system=255, source_component=191, autoreconnect=True)
+                if m.wait_heartbeat(timeout=5):
                     self.mav = m
                     self.get_logger().info(f"heartbeat from system {m.target_system} ({conn})")
                     self.request_streams()
                     return
+                waited += 5
+                self.get_logger().info(f"  connected, no heartbeat after {waited} s (autopilot still booting?)")
             except OSError as e:
                 self.get_logger().info(f"  not up yet ({e}); retrying")
-            time.sleep(1.0)
+                if m is not None:
+                    try:
+                        m.close()
+                    except Exception:
+                        pass
+                m, waited = None, 0
+                time.sleep(1.0)
 
     def request_streams(self):
         hz = self.get_parameter("stream_rate").value
@@ -259,10 +271,10 @@ class MavlinkBridge(Node):
         return False
 
     def srv_arm(self, req, res):
-        if self.mav is None:
-            res.success, res.message = False, "no MAVLink connection"
-            return res
         if not req.data:
+            if self.mav is None:
+                res.success, res.message = False, "no MAVLink connection"
+                return res
             with self.lock:
                 self.mav.arducopter_disarm()
             res.success, res.message = True, "disarm sent"
@@ -270,7 +282,7 @@ class MavlinkBridge(Node):
         t0 = time.monotonic()
         timeout = self.get_parameter("arm_timeout").value
         while time.monotonic() - t0 < timeout:
-            if not self.ekf_ok:
+            if self.mav is None or not self.ekf_ok:  # SITL / FC still booting
                 time.sleep(0.5)
                 continue
             if self.mode != "GUIDED" and not self._set_mode("GUIDED"):

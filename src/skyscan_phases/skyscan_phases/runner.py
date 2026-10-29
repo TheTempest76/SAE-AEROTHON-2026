@@ -16,6 +16,8 @@ Watchdog (every 0.1 s while flying): altitude, distance from take-off, test dura
 age. Any breach -> Vehicle.abort() -> LAND.
 
 Published  /skyscan/phase/result  std_msgs/String JSON (latched), also written to log_dir
+           /skyscan/phase/qr_text std_msgs/String (latched): text a phase decoded, sent as soon as it
+                                  is read (the bench console shows it)
 Services   /skyscan/phase/start   std_srvs/Trigger
            /skyscan/phase/abort   std_srvs/Trigger  -> LAND
 """
@@ -104,6 +106,7 @@ class PhaseRunner(Node):
         for topic in set(self.p.get("range_topics") or []) | ({self.p["range_topic"]} if "range_topic" in self.p else set()):
             self.create_subscription(Range, topic, lambda m, t=topic: self._on_range(t, m), best_effort)
         self.pub_result = self.create_publisher(String, "/skyscan/phase/result", latched)
+        self.pub_qr_text = self.create_publisher(String, "/skyscan/phase/qr_text", latched)
         self.create_service(Trigger, "/skyscan/phase/start", self._srv_start)
         self.create_service(Trigger, "/skyscan/phase/abort", self._srv_abort)
         threading.Thread(target=self._watchdog, daemon=True).start()
@@ -268,6 +271,11 @@ class PhaseRunner(Node):
     def metric(self, name, value):
         self.metrics[name] = value
         self.get_logger().info(f"   {name} = {value}")
+
+    def send_text(self, text):
+        """Send decoded text to the laptop right away (/skyscan/phase/qr_text, latched)."""
+        self.pub_qr_text.publish(String(data=text))
+        self.get_logger().info(f"   sent to laptop: {text!r}")
 
     def note(self, text):
         self.notes.append(text)
