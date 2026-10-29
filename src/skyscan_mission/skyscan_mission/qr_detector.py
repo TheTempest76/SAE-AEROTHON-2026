@@ -23,6 +23,7 @@ import message_filters
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -43,28 +44,47 @@ class QrDetector(Node):
         self.declare_parameter("ground_z", 0.0)
         self.declare_parameter("show", False)
         self.declare_parameter("sync_slop", 0.03)  # s, image <-> pose
+        self.declare_parameter("decoder", "zbar")  # zbar (pyzbar, faster, more tolerant) | opencv
+        self.declare_parameter("use_pose", True)   # false: decode images alone, "world" is always null
+        # codes found but not decoded -> /skyscan/perception/qr_candidates (the mission slows down for
+        # them). Free with decoder:=opencv; with zbar it costs an extra OpenCV detection per frame.
+        self.declare_parameter("find_undecoded", False)
         # OpenCV's own thread pool brings nothing at 1280x720 / 10 Hz (measured: same ms per frame on
         # 1 thread as on 16) but keeps every core busy, which starves the sim / the other nodes.
         self.declare_parameter("cv_threads", 1)
         cv2.setNumThreads(self.get_parameter("cv_threads").value)
-        self.K = None
+        self.K, self.D, self.fisheye = None, np.zeros(5), False
+        self.decoder = self.get_parameter("decoder").value
+        if self.decoder == "zbar":
+            try:
+                from pyzbar import pyzbar
+                self.zbar = pyzbar
+            except ImportError:
+                self.get_logger().warn("pyzbar not installed (pip install pyzbar; needs libzbar0): using opencv")
+                self.decoder = "opencv"
         self.det = cv2.QRCodeDetector()
         self._latest = None
         self._cv = threading.Condition()
 
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info", self.on_info, 10)
         img_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
-        sub_img = message_filters.Subscriber(self, Image, "/skyscan/camera/image_raw", qos_profile=img_qos)
-        sub_pose = message_filters.Subscriber(self, PoseStamped, "/skyscan/camera/pose", qos_profile=50)
-        self.sync = message_filters.ApproximateTimeSynchronizer(
-            [sub_img, sub_pose], queue_size=20, slop=self.get_parameter("sync_slop").value)
-        self.sync.registerCallback(self.on_pair)
+        if self.get_parameter("use_pose").value:
+            sub_img = message_filters.Subscriber(self, Image, "/skyscan/camera/image_raw", qos_profile=img_qos)
+            sub_pose = message_filters.Subscriber(self, PoseStamped, "/skyscan/camera/pose", qos_profile=50)
+            self.sync = message_filters.ApproximateTimeSynchronizer(
+                [sub_img, sub_pose], queue_size=20, slop=self.get_parameter("sync_slop").value)
+            self.sync.registerCallback(self.on_pair)
+        else:
+            self.create_subscription(Image, "/skyscan/camera/image_raw", lambda m: self.on_pair(m, None), img_qos)
+        self.get_logger().info(f"decoder={self.decoder} use_pose={self.get_parameter('use_pose').value}")
         self.pub = self.create_publisher(String, "/skyscan/perception/qr", 10)
         self.pub_cand = self.create_publisher(String, "/skyscan/perception/qr_candidates", 10)
         threading.Thread(target=self._worker, daemon=True).start()
 
     def on_info(self, m):
         self.K = np.array(m.k).reshape(3, 3)
+        self.D = np.array(m.d, float)
+        self.fisheye = m.distortion_model == "equidistant"
 
     def on_pair(self, img, pose):
         with self._cv:
@@ -72,8 +92,13 @@ class QrDetector(Node):
             self._cv.notify()
 
     def project(self, uv, pose):
-        if self.K is None:
+        if self.K is None or pose is None:
             return None
+        if self.D.any():  # undistort the pixel first (wide lens); P=K keeps it in pixel units
+            pt = np.array([[uv]], float)
+            und = cv2.fisheye.undistortPoints(pt, self.K, self.D[:4], P=self.K) if self.fisheye \
+                else cv2.undistortPoints(pt, self.K, self.D, P=self.K)
+            uv = und[0, 0]
         p, q = pose.pose.position, pose.pose.orientation
         pos, R = np.array([p.x, p.y, p.z]), quat_to_R(q.w, q.x, q.y, q.z)
         ray = R @ (np.linalg.inv(self.K) @ np.array([uv[0], uv[1], 1.0]))
@@ -90,21 +115,41 @@ class QrDetector(Node):
             if pair is not None:
                 self.process(*pair)
 
+    def decode(self, gray):
+        """([(data, 4x2 corners)] decoded, [4x2 corners] found but not decoded) in a grayscale image."""
+        if self.decoder == "zbar":
+            res = []
+            for s in self.zbar.decode(gray, symbols=[self.zbar.ZBarSymbol.QRCODE]):
+                quad = np.array(s.polygon, float)
+                if len(quad) != 4:  # zbar gives the hull; fall back to the bounding box
+                    x, y, w, h = s.rect
+                    quad = np.array([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], float)
+                res.append((s.data.decode("utf-8", errors="replace"), quad))
+            und = []
+            if self.get_parameter("find_undecoded").value:
+                ok, pts = self.det.detectMulti(gray)
+                if ok:  # OpenCV found codes; keep those zbar did not decode
+                    und = [q for q in pts if all(np.linalg.norm(q.mean(0) - d[1].mean(0)) > 20 for d in res)]
+            return res, und
+        ok, datas, pts, _ = self.det.detectAndDecodeMulti(gray)
+        if not ok or pts is None:
+            return [], []
+        return [(d, q) for d, q in zip(datas, pts) if d], [q for d, q in zip(datas, pts) if not d]
+
     def process(self, m, pose):
         img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY) if img.shape[2] == 3 else img[..., 0]
-        ok, datas, pts, _ = self.det.detectAndDecodeMulti(gray)
+        t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        decoded, undecoded = self.decode(gray)
         out, cand = [], []
-        if pts is not None and len(pts):
-            t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
-            for data, quad in zip(datas if ok else [""] * len(pts), pts):
-                c = quad.mean(axis=0)
-                d = {"pixel": c.tolist(), "pixel_norm": [float(c[0]) / m.width, float(c[1]) / m.height],
-                     "corners": quad.tolist(), "world": self.project(c, pose), "t": t}
-                if data:
-                    out.append({"data": data, **d})
-                else:
-                    cand.append(d)
+        for data, quad in decoded + [("", q) for q in undecoded]:
+            c = quad.mean(axis=0)
+            d = {"pixel": c.tolist(), "pixel_norm": [float(c[0]) / m.width, float(c[1]) / m.height],
+                 "corners": quad.tolist(), "world": self.project(c, pose), "t": t}
+            if data:
+                out.append({"data": data, **d})
+            else:
+                cand.append(d)
         if out:
             self.pub.publish(String(data=json.dumps(out)))
         if cand:
@@ -123,7 +168,7 @@ def main():
     n = QrDetector()
     try:
         rclpy.spin(n)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         n.destroy_node()

@@ -87,6 +87,7 @@ class DemoMission(Node):
         self.v = Vehicle(self, backend=self.cfg["backend"])
         self.zone = DeliveryZone.from_config(self.cfg["delivery_zone"])
         self.red = RedMap(self.zone, self.cfg["red_zone"]["buffer"])
+        self._preload_no_fly()
         self.frame = self.zone.lanes(0, 0.0, 1.0)[0]  # lane frame for path planning; the search resets it
         self._red_q = collections.deque()  # outlines from the callback, merged into self.red by the mission thread
         self._red_blobs = 0
@@ -107,6 +108,17 @@ class DemoMission(Node):
         self.create_subscription(String, "/skyscan/perception/zones", self._on_zones, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, "/skyscan/sim/arena", self._on_arena, latched)
+
+    def _preload_no_fly(self):
+        """Measured no-fly zones (mission.yaml no_fly) go into the red map before take-off, grown so the
+        total clearance is no_fly_margin; red seen by the camera is added to the same map in flight."""
+        grow = max(0.0, self.cfg.get("no_fly_margin", 0.0) - self.cfg["red_zone"]["buffer"])
+        for z in self.cfg.get("no_fly") or []:
+            c, (w, h), a = np.array(z["center"][:2], float), z["size"], math.radians(z.get("yaw", 0.0))
+            R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+            hw, hh = w / 2 + grow, h / 2 + grow
+            self.red.add_polygon([c + R @ np.array(p) for p in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))])
+            self.get_logger().info(f"no-fly zone '{z.get('name', '?')}' at {np.round(c, 1)} loaded into the red map")
 
     def _on_qr(self, m):
         now = time.monotonic()
@@ -545,6 +557,9 @@ class DemoMission(Node):
     # ------------------------------------------------------------------ delivery
     def _deliver(self, xy):
         v, dl = self.v, self.cfg["delivery"]
+        if self.red.blocked(xy):
+            self.get_logger().error(f"   target {np.round(xy, 2)} is inside a red / no-fly zone (+buffer) - not delivering")
+            return
         pitch = self.cfg["search"]["camera_pitch"] if dl.get("refine_pitch") is None else dl["refine_pitch"]
         v.gimbal(pitch)
         back_max = self.cfg["search"]["alt"] / math.tan(math.radians(abs(pitch))) if abs(pitch) < 89.0 else 0.0
@@ -573,6 +588,9 @@ class DemoMission(Node):
                     break
             self.get_logger().info(f"   refine @ {alt} m: {len(pts)} sightings of {len(raw)} QR reads "
                                    f"{sorted({d['data'] for d in raw})} -> {np.round(xy, 2)}")
+        if self.red.blocked(xy):
+            self.get_logger().error(f"   refined target {np.round(xy, 2)} is in a red / no-fly zone - not delivering")
+            return
         v.goto([xy[0], xy[1], dl["drop_alt"]], yaw=yaw, tol=0.15, settle=1.0, speed_tol=0.15, timeout=30)
         self.get_logger().info(f"   lowering payload over {np.round(xy, 2)}")
         v.winch_length(dl["line_length"])

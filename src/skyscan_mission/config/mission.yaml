@@ -67,6 +67,17 @@ exit_corridor:                 # found after the drop by its blue entrance cloth
   sweep: [4.0, -4.0, 8.0, -8.0]  # m along the zone edge to try if the cloth is not in view
   refine_time: 2.0             # s of hovering to average the cloth pose
 
+# Measured no-fly zones (map frame), loaded into the red map before take-off and grown so the total
+# clearance is no_fly_margin (GPS error + corner cutting); red the camera sees is added in flight, so a
+# zone missing here is still avoided. In the sim these match arena.yaml; on the field, measure them
+# from the take-off point (or leave the list empty and rely on the camera).
+no_fly_margin: 2.0             # m
+no_fly:
+  - name: red_zone
+    center: [42.9, 2.4]
+    size: [11.0, 7.6]
+    yaw: 0.0
+
 delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
   refine_time: 2.0             # s of hovering to average the QR position

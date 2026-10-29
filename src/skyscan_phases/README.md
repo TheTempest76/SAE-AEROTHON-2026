@@ -9,7 +9,7 @@ ArduPilot SITL and the real drone.
 ros2 launch skyscan_sim sitl.launch.py headless:=true
 ros2 launch skyscan_phases phase.launch.py phase:=p1_hover                 # target:=sim
 
-# Jetson: bring-up launch running (bridge + drivers), then
+# Jetson: bring-up running (ros2 launch skyscan_mission drone.launch.py, see JETSON_SETUP.md), then
 ros2 launch skyscan_phases phase.launch.py phase:=p1_hover target:=drone record:=true
 ```
 
@@ -80,6 +80,7 @@ field, point the drone at the test area and measure distances with a tape.
 | p1 | `p1_hover` | GUIDED position hold from the Jetson | drift ≤ 0.5 m, alt error ≤ 0.3 m over 20 s | pilot mode first, then `takeoff:=auto` |
 | p2 | `p2_box` | Line following with the carrot (what the corridor needs) | cross-track ≤ 0.4 m | – |
 | p3 | `p3_qr_read` | QR **understanding**: decode it | decoded in ≥ 50 % of frames | bench first: `fly:=false` in phases.yaml, hand-held over a printed QR |
+| p3b | `p3b_qr_fetch` | Hover, fly straight ahead until a QR decodes, send the text to the laptop (`/skyscan/phase/qr_text`, bench console pop-up), fly back | a code is decoded | QR flat on a board 3–6 m ahead of take-off; see JETSON_SETUP.md |
 | p4 | `p4_qr_locate` | QR **locating**: map position of the code | ≤ 0.5 m from the taped position, seen from all 4 viewpoints | needs camera calibration + camera pose node |
 | p5 | `p5_obstacle_stop` | Range sensors see an obstacle and the drone stops in time | stops on the sensor, never closer than 1.0 m | walk the drone at a wall by hand, watch `/skyscan/range/*` |
 | p6 | `p6_winch` | Lower, detect touchdown, release, reel in | all steps happen | bench first (`fly: false`, drone on a stand) |

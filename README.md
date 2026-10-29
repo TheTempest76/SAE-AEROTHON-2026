@@ -18,4 +18,6 @@ ArduPilot SITL is expected in `~/ardupilot` (built with `./waf configure --board
 - `src/skyscan_phases` – phased flight tests (sim → SITL → bench → field), see its README
 - `bench_console` – browser UI on the laptop for bench tests: live Jetson telemetry/logs, phase buttons, gimbal/winch controls
 
+**On the drone (Jetson):** setup and the QR fetch test, see **[JETSON_SETUP.md](JETSON_SETUP.md)**.
+
 Full explanation, assumptions, and how-to-extend: **[notes/README.md](notes/README.md)**.

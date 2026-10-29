@@ -229,6 +229,10 @@ the mission uses:
 * **land:** switches to LAND mode.
 
 It also works on the real Cube over serial (`connection:=/dev/ttyTHS1 baud:=921600`).
+**On our drone the Cube is on USB, not a UART:** use
+`connection:=/dev/serial/by-id/usb-CubePilot_CubeOrange+_2A003A000551333232393436-if00`
+(`if00` is MAVLink, `if02` is the SLCAN port; baud is ignored on USB). The by-id path is
+stable, `/dev/ttyACM0` may renumber.
 MAVROS remains the standard option. Once installed, run it instead of the bridge and use
 `backend: mavros` in `mission.yaml`.
 
@@ -482,6 +486,33 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
 * **Stale processes.** If a launch is killed uncleanly, `sim_node` can keep UDP 9002 and
   `arducopter` can keep TCP 5760. The next launch then fails or talks to the old instance.
   Check with `pgrep -af "arducopter|sim_node|mavlink_bridge"` and kill leftovers.
+* **Real Cube pre-arm (2026-10-26, USB, props on, no battery):** `MAV_CMD_RUN_PREARM_CHECKS`
+  reports only `PreArm: RC not found`. Also seen: no GPS data (`GPS_RAW_INT.fix_type=0`), no
+  compass in `SYS_STATUS` (the Cube Orange+ has no internal mag, so it comes from the GPS module),
+  battery 0.00 V, EKF in constant-position mode. GUIDED needs a GPS position, so the bridge's
+  arm service will wait until the GPS/compass module is detected and has a fix.
+  Props cannot be removed, so no motor tests on the bench.
+* **QR on the real camera (2026-10-29).** The Osmo Action 4 is a UVC webcam on `/dev/video0`
+  (1920x1080 MJPG, ~25 fps). `ros2 run skyscan_mission uvc_camera` publishes it to
+  `/skyscan/camera/image_raw` (no camera_info until it is calibrated). `qr_detector` now takes
+  `decoder:=zbar|opencv` (default zbar: `pip install --user pyzbar`, needs `libzbar0`) and
+  `use_pose:=false` to decode without `/skyscan/camera/pose` (nothing publishes that on the drone yet;
+  with the default `use_pose:=true` it decodes nothing). On the Jetson, zbar takes ~100 ms per
+  1080p frame and OpenCV's QRCodeDetector ~230 ms. Bench: both read a flat code (~17 px/module).
+  Neither reads a creased, sagging paper print, so mount test codes flat on board.
+* **Red zone / no-fly zones (2026-10-29).** `mission.yaml → no_fly` (rectangles: center, size, yaw)
+  grown by `no_fly_margin` (2 m). `skyscan_mission/no_fly.py` cuts every search lane at the grown
+  zone and joins the pieces along its edges; every other move in the mission goes through
+  `DemoMission._goto`, which detours the same way. A target inside the grown zone is not delivered to.
+  `test/test_no_fly.py` checks ≥ 2 m clearance for 40×30 and 40×40 fields, 4/5/8 m lanes and all
+  target → exit transits. The sim's zone is copied from arena.yaml; on the field, measure it.
+  ArduPilot can also enforce it: upload it as an exclusion fence polygon (`FENCE_TYPE` with polygon).
+* **Straight-down camera pose.** `ros2 run skyscan_mission camera_pose` turns
+  `/mavros/local_position/pose` into `/skyscan/camera/pose` (params `offset`, `image_top_yaw_deg`;
+  default: image top = drone nose). qr_detector undistorts with camera_info (plumb_bob or
+  equidistant). `uvc_camera calibration_file:=...` publishes camera_info; without a calibration,
+  codes decode but get no ground position and the search cannot match them.
+  With a straight-down camera, 8 m lane spacing leaves T1/T2 ~6 m from the nearest lane: use ~5 m.
 * **SITL start-up takes ~45 s** before arming is possible: EKF alignment, GPS lock, then
   "EKF3 IMU0 is using GPS". The bridge's arm service waits for it (up to 120 s).
 * The **yellow line** under the drone in the viewer is the rangefinder ray (MuJoCo visualisation).
