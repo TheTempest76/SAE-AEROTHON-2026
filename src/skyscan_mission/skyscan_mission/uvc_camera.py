@@ -7,6 +7,7 @@ QR positions with made-up intrinsics.
 """
 import array
 import threading
+import time
 
 import cv2
 import rclpy
@@ -23,26 +24,38 @@ class UvcCamera(Node):
         self.declare_parameter("width", 1920)
         self.declare_parameter("height", 1080)
         self.declare_parameter("frame_id", "camera")
-        gp = lambda n: self.get_parameter(n).value  # noqa: E731
-        self.cap = cv2.VideoCapture(gp("device"), cv2.CAP_V4L2)
+        self.cap = self._open()
         if not self.cap.isOpened():
-            raise RuntimeError(f"cannot open {gp('device')}")
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, gp("width"))
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, gp("height"))
+            raise RuntimeError(f"cannot open {self.get_parameter('device').value}")
         self.pub = self.create_publisher(Image, "/skyscan/camera/image_raw",
                                          QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.frame_id = gp("frame_id")
+        self.frame_id = self.get_parameter("frame_id").value
         threading.Thread(target=self._loop, daemon=True).start()
 
+    def _open(self):
+        gp = lambda n: self.get_parameter(n).value  # noqa: E731
+        cap = cv2.VideoCapture(gp("device"), cv2.CAP_V4L2)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, gp("width"))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, gp("height"))
+        return cap
+
     def _loop(self):
-        n = 0
+        n = fails = 0
         while rclpy.ok():
             ok, frame = self.cap.read()
             stamp = self.get_clock().now().to_msg()
             if not ok:
+                fails += 1
                 self.get_logger().warn("camera read failed", throttle_duration_sec=2.0)
+                if fails >= 5:  # the Osmo sometimes stops streaming; reopening the device recovers it
+                    self.get_logger().warn("reopening camera")
+                    self.cap.release()
+                    time.sleep(0.5)
+                    self.cap = self._open()
+                    fails = 0
                 continue
+            fails = 0
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             msg = Image(height=rgb.shape[0], width=rgb.shape[1], encoding="rgb8", step=rgb.shape[1] * 3)
             msg.header.stamp, msg.header.frame_id = stamp, self.frame_id
