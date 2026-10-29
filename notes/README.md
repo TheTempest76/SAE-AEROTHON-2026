@@ -448,6 +448,14 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
   battery 0.00 V, EKF in constant-position mode. GUIDED needs a GPS position, so the bridge's
   arm service will wait until the GPS/compass module is detected and has a fix.
   Props cannot be removed, so no motor tests on the bench.
+* **QR on the real camera (2026-10-29).** The Osmo Action 4 is a UVC webcam on `/dev/video0`
+  (1920x1080 MJPG, ~25 fps). `ros2 run skyscan_mission uvc_camera` publishes it to
+  `/skyscan/camera/image_raw` (no camera_info until it is calibrated). `qr_detector` now takes
+  `decoder:=zbar|opencv` (default zbar: `pip install --user pyzbar`, needs `libzbar0`) and
+  `use_pose:=false` to decode without `/skyscan/camera/pose` (nothing publishes that on the drone yet;
+  with the default `use_pose:=true` it decodes nothing). On the Jetson, zbar takes ~100 ms per
+  1080p frame and OpenCV's QRCodeDetector ~230 ms. Bench: both read a flat code (~17 px/module).
+  Neither reads a creased, sagging paper print, so mount test codes flat on board.
 * **SITL start-up takes ~45 s** before arming is possible: EKF alignment, GPS lock, then
   "EKF3 IMU0 is using GPS". The bridge's arm service waits for it (up to 120 s).
 * The **yellow line** under the drone in the viewer is the rangefinder ray (MuJoCo visualisation).
