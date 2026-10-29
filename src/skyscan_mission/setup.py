@@ -24,6 +24,7 @@ setup(
         "console_scripts": [
             "qr_detector = skyscan_mission.qr_detector:main",
             "uvc_camera = skyscan_mission.uvc_camera:main",
+            "camera_pose = skyscan_mission.camera_pose:main",
             "demo_mission = skyscan_mission.demo_mission:main",
         ],
     },

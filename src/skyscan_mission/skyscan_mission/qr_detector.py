@@ -43,7 +43,7 @@ class QrDetector(Node):
         self.declare_parameter("sync_slop", 0.03)  # s, image <-> pose
         self.declare_parameter("decoder", "zbar")  # zbar (pyzbar, faster, more tolerant) | opencv
         self.declare_parameter("use_pose", True)   # false: decode images alone, "world" is always null
-        self.K = None
+        self.K, self.D, self.fisheye = None, np.zeros(5), False
         self.decoder = self.get_parameter("decoder").value
         if self.decoder == "zbar":
             try:
@@ -72,6 +72,8 @@ class QrDetector(Node):
 
     def on_info(self, m):
         self.K = np.array(m.k).reshape(3, 3)
+        self.D = np.array(m.d, float)
+        self.fisheye = m.distortion_model == "equidistant"
 
     def on_pair(self, img, pose):
         with self._cv:
@@ -81,6 +83,11 @@ class QrDetector(Node):
     def project(self, uv, pose):
         if self.K is None or pose is None:
             return None
+        if self.D.any():  # undistort the pixel first (wide lens); P=K keeps it in pixel units
+            pt = np.array([[uv]], float)
+            und = cv2.fisheye.undistortPoints(pt, self.K, self.D[:4], P=self.K) if self.fisheye \
+                else cv2.undistortPoints(pt, self.K, self.D, P=self.K)
+            uv = und[0, 0]
         p, q = pose.pose.position, pose.pose.orientation
         pos, R = np.array([p.x, p.y, p.z]), quat_to_R(q.w, q.x, q.y, q.z)
         ray = R @ (np.linalg.inv(self.K) @ np.array([uv[0], uv[1], 1.0]))

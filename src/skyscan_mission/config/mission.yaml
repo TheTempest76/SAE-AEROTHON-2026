@@ -23,6 +23,16 @@ search:
   margin: 4.0
   timeout: 150.0
 
+# No-fly zones (map frame): the drone never flies over them, grown by no_fly_margin on every side
+# (GPS error + corner cutting). Every move in the field and the search lanes detour around them.
+# In the sim these must match arena.yaml; on the field, measure them from the take-off point.
+no_fly_margin: 2.0             # m
+no_fly:
+  - name: red_zone
+    center: [42.9, 2.4]
+    size: [11.0, 7.6]
+    yaw: 0.0
+
 delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
   refine_time: 2.0             # s of hovering to average the QR position

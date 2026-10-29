@@ -1,9 +1,11 @@
 """USB (UVC) camera -> ROS, for the real drone (DJI Osmo Action 4 in webcam mode).
 
-Publishes   /skyscan/camera/image_raw   sensor_msgs/Image (rgb8), stamped at capture
+Publishes   /skyscan/camera/image_raw     sensor_msgs/Image (rgb8), stamped at capture
+            /skyscan/camera/camera_info   sensor_msgs/CameraInfo, only with calibration_file
 
-No camera_info yet: publish one only after calibrating, or qr_detector would project
-QR positions with made-up intrinsics.
+calibration_file: YAML written by ROS camera_calibration (image_width, image_height, camera_matrix,
+distortion_model, distortion_coefficients). Without it there is no camera_info, so qr_detector
+decodes but cannot place codes on the ground (world = null): calibrate before flying the search.
 """
 import array
 import threading
@@ -14,7 +16,8 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image
+import yaml
+from sensor_msgs.msg import CameraInfo, Image
 
 
 class UvcCamera(Node):
@@ -24,13 +27,28 @@ class UvcCamera(Node):
         self.declare_parameter("width", 1920)
         self.declare_parameter("height", 1080)
         self.declare_parameter("frame_id", "camera")
+        self.declare_parameter("calibration_file", "")
         self.cap = self._open()
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open {self.get_parameter('device').value}")
         self.pub = self.create_publisher(Image, "/skyscan/camera/image_raw",
                                          QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.frame_id = self.get_parameter("frame_id").value
+        self.info = None
+        if self.get_parameter("calibration_file").value:
+            self.info = self._load_info(self.get_parameter("calibration_file").value)
+            self.pub_info = self.create_publisher(CameraInfo, "/skyscan/camera/camera_info", 10)
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def _load_info(self, path):
+        c = yaml.safe_load(open(path))
+        info = CameraInfo(width=c["image_width"], height=c["image_height"],
+                          distortion_model=c.get("distortion_model", "plumb_bob"))
+        info.k = [float(v) for v in c["camera_matrix"]["data"]]
+        info.d = [float(v) for v in c["distortion_coefficients"]["data"]]
+        info.r = [float(v) for v in c.get("rectification_matrix", {}).get("data", [1, 0, 0, 0, 1, 0, 0, 0, 1])]
+        info.p = [float(v) for v in c.get("projection_matrix", {}).get("data", info.k[:3] + [0] + info.k[3:6] + [0] + info.k[6:] + [0])]
+        return info
 
     def _open(self):
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -62,6 +80,14 @@ class UvcCamera(Node):
             # array.array skips rclpy's per-element validation (bytes/list take ~2 s per HD frame)
             msg.data = array.array("B", rgb.tobytes())
             self.pub.publish(msg)
+            if self.info is not None:
+                if (self.info.width, self.info.height) != (msg.width, msg.height):
+                    self.get_logger().error(f"calibration is {self.info.width}x{self.info.height} but the stream is "
+                                            f"{msg.width}x{msg.height}: not publishing camera_info",
+                                            throttle_duration_sec=10.0)
+                else:
+                    self.info.header = msg.header
+                    self.pub_info.publish(self.info)
             n += 1
             if n == 1:
                 self.get_logger().info(f"streaming {msg.width}x{msg.height}")

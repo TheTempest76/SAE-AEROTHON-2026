@@ -23,6 +23,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
+from .no_fly import NoFly
 from .vehicle_interface import Vehicle
 
 
@@ -65,6 +66,19 @@ def lawnmower(center, size, margin, spacing, alt, start_xy):
     return path
 
 
+def search_path(center, size, margin, spacing, alt, start_xy, nofly):
+    """Lawn-mower waypoints with every lane cut where it meets a no-fly zone; the gaps are joined by
+    detours along the zone's (grown) edges, so the edge of the zone is still swept."""
+    pieces = []
+    lm = lawnmower(center, size, margin, spacing, alt, start_xy)
+    for a, b in zip(lm[0::2], lm[1::2]):
+        pieces += nofly.clip(a, b)
+    pts = [nofly.escape(start_xy)]
+    for p, q in pieces:
+        pts += nofly.route(pts[-1], p) + [q]
+    return [np.r_[p, alt] for p in pts[1:]]
+
+
 class DemoMission(Node):
     def __init__(self):
         super().__init__("skyscan_demo_mission")
@@ -76,6 +90,11 @@ class DemoMission(Node):
             p = Path(get_package_share_directory("skyscan_mission")) / "config" / "mission.yaml"
         self.cfg = yaml.safe_load(open(p))
         self.v = Vehicle(self, backend=self.cfg["backend"])
+        s = self.cfg["search"]
+        fx, fy = s["field_center"]
+        bounds = (fx - s["field_size"][0] / 2, fx + s["field_size"][0] / 2,
+                  fy - s["field_size"][1] / 2, fy + s["field_size"][1] / 2)
+        self.nofly = NoFly(self.cfg.get("no_fly", []), self.cfg.get("no_fly_margin", 2.0), bounds)
         self.qr = []      # recent detections
         self.arena = None
         self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, 10)
@@ -97,6 +116,15 @@ class DemoMission(Node):
             if o.get("name") == name:
                 return o
         raise KeyError(name)
+
+    def _goto(self, xyz, **kw):
+        """v.goto, detouring around the no-fly zones (detour corners are reached with tol 0.5)."""
+        xyz = np.asarray(xyz, float)
+        for p in self.nofly.route(self.v.pos[:2], xyz[:2])[:-1]:
+            if not self.v.goto(np.r_[p, xyz[2]], yaw=kw.get("yaw", "auto"), tol=0.5,
+                               timeout=kw.get("timeout", 60.0)):
+                return False
+        return self.v.goto(xyz, **kw)
 
     def wait_qr(self, pred, timeout):
         t0 = time.monotonic()
@@ -120,7 +148,7 @@ class DemoMission(Node):
 
         log.info("2/7 read Target A")
         ta = c["scan"]["target_A"]
-        v.goto([ta[0], ta[1], c["scan"]["alt"]], yaw=0.0, tol=0.3)
+        self._goto([ta[0], ta[1], c["scan"]["alt"]], yaw=0.0, tol=0.3)
         d = self.wait_qr(lambda d: "TARGET:" in d["data"], c["scan"]["timeout"])
         target = d["data"].split("TARGET:")[1].strip() if d else c["scan"]["fallback_target"]
         self.target = target
@@ -129,12 +157,12 @@ class DemoMission(Node):
         log.info("3/7 forward corridor")
         fwd = corridor_path(self.corridor(c["corridor_forward"]), c["corridor_alt"], False,
                             c["corridor_margin"], c["obstacle_clearance"])
-        v.goto(fwd[0], yaw=0.0, tol=0.3)
+        self._goto(fwd[0], yaw=0.0, tol=0.3)
         v.follow_path(fwd[1:], tol=0.4, yaw=0.0, speed=c["corridor_speed"])
 
         log.info("4/7 search the field")
         s = c["search"]
-        v.goto([fwd[-1][0], fwd[-1][1], s["alt"]], yaw=0.0, tol=0.5)
+        self._goto([fwd[-1][0], fwd[-1][1], s["alt"]], yaw=0.0, tol=0.5)
         hit = self._search(target, s)
         if hit is None:
             log.error("target not found - returning")
@@ -145,12 +173,12 @@ class DemoMission(Node):
         log.info("6/7 return corridor")
         ret = corridor_path(self.corridor(c["corridor_return"]), c["corridor_alt"], True,
                             c["corridor_margin"], c["obstacle_clearance"])
-        v.goto([ret[0][0], ret[0][1], s["alt"]], yaw=math.pi, tol=0.5)
+        self._goto([ret[0][0], ret[0][1], s["alt"]], yaw=math.pi, tol=0.5)
         v.goto(ret[0], yaw=math.pi, tol=0.3)
         v.follow_path(ret[1:], tol=0.4, yaw=math.pi, speed=c["corridor_speed"])
 
         log.info("7/7 land")
-        v.goto([0.0, 0.0, c["takeoff_alt"]], yaw=0.0, tol=0.3)
+        self._goto([0.0, 0.0, c["takeoff_alt"]], yaw=0.0, tol=0.3)
         v.land()
         for e in v.events:
             log.info(f"sim event: {e}")
@@ -161,7 +189,8 @@ class DemoMission(Node):
 
     def _search(self, target, s):
         v = self.v
-        path = lawnmower(s["field_center"], s["field_size"], s["margin"], s["lane_spacing"], s["alt"], v.pos)
+        path = search_path(s["field_center"], s["field_size"], s["margin"], s["lane_spacing"], s["alt"],
+                           v.pos[:2], self.nofly)
         t0 = time.monotonic()
         is_t = self._is_target(target)
         for wp in path:
@@ -179,10 +208,13 @@ class DemoMission(Node):
     def _deliver(self, xy):
         v, dl = self.v, self.cfg["delivery"]
         is_t = self._is_target(self.target)
+        if self.nofly.blocked(xy):
+            self.get_logger().error(f"   target {np.round(xy, 2)} is inside a no-fly zone (+margin) - not delivering")
+            return
         # centre over the code: hover, average fresh detections, repeat; climb if it is not in view
         seen = 0
         for alt in (dl["drop_alt"], dl["drop_alt"], self.cfg["search"]["alt"], dl["drop_alt"]):
-            v.goto([xy[0], xy[1], alt], yaw=0.0, tol=0.2, settle=1.0, speed_tol=0.2, timeout=30)
+            self._goto([xy[0], xy[1], alt], yaw=0.0, tol=0.2, settle=1.0, speed_tol=0.2, timeout=30)
             self.qr.clear()
             v.sleep(dl["refine_time"])
             pts = [d["world"] for d in list(self.qr) if is_t(d) and np.linalg.norm(np.array(d["world"]) - xy) < 5.0]
@@ -192,7 +224,10 @@ class DemoMission(Node):
                 if seen >= 2 and alt == dl["drop_alt"]:
                     break
             self.get_logger().info(f"   refine @ {alt} m: {len(pts)} sightings -> {np.round(xy, 2)}")
-        v.goto([xy[0], xy[1], dl["drop_alt"]], yaw=0.0, tol=0.15, settle=1.0, speed_tol=0.15, timeout=30)
+        if self.nofly.blocked(xy):
+            self.get_logger().error(f"   refined target {np.round(xy, 2)} is in a no-fly zone - not delivering")
+            return
+        self._goto([xy[0], xy[1], dl["drop_alt"]], yaw=0.0, tol=0.15, settle=1.0, speed_tol=0.15, timeout=30)
         self.get_logger().info(f"   lowering payload over {np.round(xy, 2)}")
         v.winch_length(dl["line_length"])
         t0 = time.monotonic()

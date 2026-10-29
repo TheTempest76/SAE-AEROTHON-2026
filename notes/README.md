@@ -456,6 +456,19 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
   with the default `use_pose:=true` it decodes nothing). On the Jetson, zbar takes ~100 ms per
   1080p frame and OpenCV's QRCodeDetector ~230 ms. Bench: both read a flat code (~17 px/module).
   Neither reads a creased, sagging paper print, so mount test codes flat on board.
+* **Red zone / no-fly zones (2026-10-29).** `mission.yaml → no_fly` (rectangles: center, size, yaw)
+  grown by `no_fly_margin` (2 m). `skyscan_mission/no_fly.py` cuts every search lane at the grown
+  zone and joins the pieces along its edges; every other move in the mission goes through
+  `DemoMission._goto`, which detours the same way. A target inside the grown zone is not delivered to.
+  `test/test_no_fly.py` checks ≥ 2 m clearance for 40×30 and 40×40 fields, 4/5/8 m lanes and all
+  target → exit transits. The sim's zone is copied from arena.yaml; on the field, measure it.
+  ArduPilot can also enforce it: upload it as an exclusion fence polygon (`FENCE_TYPE` with polygon).
+* **Straight-down camera pose.** `ros2 run skyscan_mission camera_pose` turns
+  `/mavros/local_position/pose` into `/skyscan/camera/pose` (params `offset`, `image_top_yaw_deg`;
+  default: image top = drone nose). qr_detector undistorts with camera_info (plumb_bob or
+  equidistant). `uvc_camera calibration_file:=...` publishes camera_info; without a calibration,
+  codes decode but get no ground position and the search cannot match them.
+  With a straight-down camera, 8 m lane spacing leaves T1/T2 ~6 m from the nearest lane: use ~5 m.
 * **SITL start-up takes ~45 s** before arming is possible: EKF alignment, GPS lock, then
   "EKF3 IMU0 is using GPS". The bridge's arm service waits for it (up to 120 s).
 * The **yellow line** under the drone in the viewer is the rangefinder ray (MuJoCo visualisation).
