@@ -11,14 +11,14 @@ Standard library + rclpy only (no pip installs), so it runs on a stock Jetson im
 HTTP API (everything the UI does goes through here, so it can be scripted with curl too):
     GET  /                        the UI (index.html next to this file)
     GET  /events                  Server-Sent Events: telemetry (5 Hz), rosout, console, proc, result,
-                                  qr_text (text a phase decoded, /skyscan/phase/qr_text)
+                                  marker (pattern a phase read, /skyscan/phase/marker)
     GET  /api/info                phases, their merged drone/sim parameters, safety blocks
     GET  /api/results             phase result records in log_dir, newest first
     GET  /api/results/<file>      one record
     POST /api/cmd                 {"cmd": ..., ...} -> {"ok": bool, "message": str}
 
 Commands:
-    phase_launch {phase, target, takeoff, backend, record, with_qr, autostart, params}
+    phase_launch {phase, target, takeoff, backend, record, with_detector, autostart, params}
                  ros2 launch skyscan_phases phase.launch.py ... ; `params` are written to a
                  copy of phases.yaml as overrides.<target>.<phase> (recorded in the result JSON)
     phase_stop   SIGINT the running launch (SIGTERM after 10 s)
@@ -174,7 +174,7 @@ class Agent(Node):
         self.fc, self.fc_rx = {}, 0.0
         self.winch, self.winch_rx = {}, 0.0
         self.cam_times = collections.deque(maxlen=400)
-        self.qr, self.qr_rx = None, 0.0
+        self.markers, self.markers_rx = None, 0.0
         self.zones, self.zones_rx = None, 0.0
         self.ranges = {}  # topic -> (range, min, max, rx)
         self.result = None
@@ -187,10 +187,10 @@ class Agent(Node):
         self.create_subscription(String, "/skyscan/fc/state", self._on_fc, be)
         self.create_subscription(String, "/skyscan/winch/state", self._on_winch, be)
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info", self._on_cam, be)
-        self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, be)
+        self.create_subscription(String, "/skyscan/perception/markers", self._on_markers, be)
         self.create_subscription(String, "/skyscan/perception/zones", self._on_zones, be)
         self.create_subscription(String, "/skyscan/phase/result", self._on_result, latched)
-        self.create_subscription(String, "/skyscan/phase/qr_text", self._on_qr_text, latched)
+        self.create_subscription(String, "/skyscan/phase/marker", self._on_phase_marker, latched)
         self.create_subscription(Log, "/rosout", self._on_rosout, QoSProfile(depth=200))
         self.range_subs = {}
         self.pub_gimbal = self.create_publisher(Vector3, "/skyscan/gimbal/cmd", 10)
@@ -215,20 +215,21 @@ class Agent(Node):
     def _on_cam(self, m):
         self.cam_times.append(time.time())
 
-    def _on_qr(self, m):
+    def _on_markers(self, m):
         dets = json.loads(m.data)
-        if dets:
-            self.qr, self.qr_rx = dets, time.time()
-            self.hub.emit("qr", {"t": self.qr_rx, "dets": dets}, keep=False)
+        if dets:  # corners are not needed by the UI
+            self.markers = [{k: d.get(k) for k in ("key", "world", "px_per_cell")} for d in dets]
+            self.markers_rx = time.time()
+            self.hub.emit("markers", {"t": self.markers_rx, "dets": self.markers}, keep=False)
 
     def _on_zones(self, m):
         dets = json.loads(m.data)
         if dets:  # outlines are long; the UI only needs colour, size and centre
-            self.zones = [{k: d[k] for k in ("color", "area_m2", "center", "edge")} for d in dets]
+            self.zones = [{k: d.get(k) for k in ("color", "area_m2", "center", "edge")} for d in dets if d.get("world")]
             self.zones_rx = time.time()
 
-    def _on_qr_text(self, m):  # text a phase decoded (p3b_qr_fetch), kept for late joiners
-        self.hub.emit("qr_text", {"t": time.time(), "text": m.data})
+    def _on_phase_marker(self, m):  # pattern a phase read (p3b_marker_fetch), kept for late joiners
+        self.hub.emit("phase_marker", {"t": time.time(), "text": m.data})
 
     def _on_result(self, m):
         self.result = json.loads(m.data)
@@ -258,7 +259,7 @@ class Agent(Node):
             "fc": self.fc, "fc_age": age(self.fc_rx),
             "winch": self.winch, "winch_age": age(self.winch_rx),
             "cam_fps": round(len(cams) / 2.0, 1), "cam_age": age(self.cam_times[-1] if self.cam_times else 0),
-            "qr": self.qr, "qr_age": age(self.qr_rx),
+            "markers": self.markers, "markers_age": age(self.markers_rx),
             "zones": self.zones, "zones_age": age(self.zones_rx),
             "ranges": {k: {"range": v[0], "min": v[1], "max": v[2], "age": age(v[3])} for k, v in self.ranges.items()},
             "phase": self.phase.status(), "bag": self.bag.status(),
@@ -281,7 +282,7 @@ class Agent(Node):
         phase, target = a["phase"], a.get("target", "drone")
         cmd = ["ros2", "launch", "skyscan_phases", "phase.launch.py", f"phase:={phase}", f"target:={target}",
                f"backend:={a.get('backend', 'sim')}", f"record:={'true' if a.get('record') else 'false'}",
-               f"with_qr:={a.get('with_qr', 'auto')}", f"log_dir:={self.log_dir}"]
+               f"with_detector:={a.get('with_detector', 'auto')}", f"log_dir:={self.log_dir}"]
         for k in ("takeoff", "autostart"):
             if a.get(k) not in (None, ""):
                 cmd.append(f"{k}:={str(a[k]).lower()}")

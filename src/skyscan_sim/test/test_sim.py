@@ -1,5 +1,6 @@
 """Headless regression tests:  colcon test --packages-select skyscan_sim  (or pytest src/skyscan_sim/test)."""
 import copy
+import math
 import os
 from pathlib import Path
 
@@ -61,16 +62,27 @@ def test_land_ignores_late_setpoints(sim):
     assert not sim.state["armed"]
 
 
-def test_qr_readable_from_gimbal(sim):
+def _aruco_ids(img, dictionary):
+    d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, "DICT_" + dictionary))
+    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    if hasattr(cv2.aruco, "ArucoDetector"):
+        _, ids, _ = cv2.aruco.ArucoDetector(d).detectMarkers(gray)
+    else:
+        _, ids, _ = cv2.aruco.detectMarkers(gray, d)
+    return [] if ids is None else ids.ravel().tolist()
+
+
+@pytest.mark.parametrize("alt, pitch", [(5.0, -90), (6.0, -75)])
+def test_aruco_readable_from_gimbal(sim, alt, pitch):
+    # drop height straight down, and search height with the search camera tilt (marker ahead)
     sim.reset()
     t4 = next(m for m in sim.info["markers"] if m["name"] == "T4")
+    back = alt / math.tan(math.radians(-pitch)) if pitch > -89 else 0.0
     sim.arm()
-    sim.set_gimbal(-90, 0)
-    sim.teleport([t4["center"][0], t4["center"][1], 5.0])
+    sim.set_gimbal(pitch, 0)
+    sim.teleport([t4["center"][0] - back, t4["center"][1], alt])
     sim.run_for(2.0)
-    img = sim.render_camera()
-    data, *_ = cv2.QRCodeDetector().detectAndDecode(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY))
-    assert data == t4["data"]
+    assert _aruco_ids(sim.render_camera(), t4["dictionary"]) == [t4["id"]]
 
 
 def test_winch_delivery(sim):

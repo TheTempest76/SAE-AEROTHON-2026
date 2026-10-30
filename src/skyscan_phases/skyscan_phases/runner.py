@@ -16,8 +16,8 @@ Watchdog (every 0.1 s while flying): altitude, distance from take-off, test dura
 age. Any breach -> Vehicle.abort() -> LAND.
 
 Published  /skyscan/phase/result  std_msgs/String JSON (latched), also written to log_dir
-           /skyscan/phase/qr_text std_msgs/String (latched): text a phase decoded, sent as soon as it
-                                  is read (the bench console shows it)
+           /skyscan/phase/marker  std_msgs/String (latched): marker pattern ("4X4_50:23") a phase
+                                  read, sent as soon as it is confirmed (the bench console shows it)
 Services   /skyscan/phase/start   std_srvs/Trigger
            /skyscan/phase/abort   std_srvs/Trigger  -> LAND
 """
@@ -93,20 +93,20 @@ class PhaseRunner(Node):
         self.trail = []        # (monotonic t, map position) while flying, 10 Hz
         self.checks, self.metrics, self.notes = [], {}, []
         self.cam_frames = 0
-        self.qr = []           # detections with "rx" (monotonic receive time)
+        self.markers = []      # ArUco detections with "rx" (monotonic receive time)
         self.ranges = {}       # topic -> (range, monotonic receive time)
         self.arena = None
 
         self.create_subscription(PoseStamped, "/mavros/local_position/pose", self._on_pose, 10)
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info", self._on_cam, 10)
-        self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, 10)
+        self.create_subscription(String, "/skyscan/perception/markers", self._on_markers, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, "/skyscan/sim/arena", self._on_arena, latched)
         best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         for topic in set(self.p.get("range_topics") or []) | ({self.p["range_topic"]} if "range_topic" in self.p else set()):
             self.create_subscription(Range, topic, lambda m, t=topic: self._on_range(t, m), best_effort)
         self.pub_result = self.create_publisher(String, "/skyscan/phase/result", latched)
-        self.pub_qr_text = self.create_publisher(String, "/skyscan/phase/qr_text", latched)
+        self.pub_marker = self.create_publisher(String, "/skyscan/phase/marker", latched)
         self.create_service(Trigger, "/skyscan/phase/start", self._srv_start)
         self.create_service(Trigger, "/skyscan/phase/abort", self._srv_abort)
         threading.Thread(target=self._watchdog, daemon=True).start()
@@ -118,12 +118,12 @@ class PhaseRunner(Node):
     def _on_cam(self, m):
         self.cam_frames += 1
 
-    def _on_qr(self, m):
+    def _on_markers(self, m):
         now = time.monotonic()
-        self.qr = [d for d in self.qr if now - d["rx"] < 60.0]
+        self.markers = [d for d in self.markers if now - d["rx"] < 60.0]
         for d in json.loads(m.data):
             d["rx"] = now
-            self.qr.append(d)
+            self.markers.append(d)
 
     def _on_arena(self, m):
         self.arena = json.loads(m.data)["arena"]
@@ -243,8 +243,8 @@ class PhaseRunner(Node):
     def trail_since(self, t0):
         return np.array([p for t, p in list(self.trail) if t >= t0]).reshape(-1, 3)
 
-    def qr_since(self, t0):
-        return [d for d in list(self.qr) if d["rx"] >= t0]
+    def markers_since(self, t0):
+        return [d for d in list(self.markers) if d["rx"] >= t0]
 
     def range(self, topic, max_age=0.5):
         """Latest reading of a Range topic, or None if nothing arrived in the last max_age s."""
@@ -273,8 +273,8 @@ class PhaseRunner(Node):
         self.get_logger().info(f"   {name} = {value}")
 
     def send_text(self, text):
-        """Send decoded text to the laptop right away (/skyscan/phase/qr_text, latched)."""
-        self.pub_qr_text.publish(String(data=text))
+        """Send a read marker pattern to the laptop right away (/skyscan/phase/marker, latched)."""
+        self.pub_marker.publish(String(data=text))
         self.get_logger().info(f"   sent to laptop: {text!r}")
 
     def note(self, text):

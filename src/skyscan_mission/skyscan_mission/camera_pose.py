@@ -16,7 +16,7 @@ from geometry_msgs.msg import PoseStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
-from .qr_detector import quat_to_R
+from .marker_detector import quat_to_R
 
 
 def R_to_quat(R):

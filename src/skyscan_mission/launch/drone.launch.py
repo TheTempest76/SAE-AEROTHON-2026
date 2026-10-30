@@ -4,7 +4,7 @@
     ros2 launch skyscan_mission drone.launch.py camera_calibration:=$HOME/osmo_1080p.yaml
 
 Then, in a second terminal, run a phase (ros2 launch skyscan_phases phase.launch.py ... target:=drone)
-or start the bench console. The phase launch starts qr_detector itself for the QR phases.
+or start the bench console. The phase launch starts marker_detector itself for the marker phases.
 
 connection          Cube link. Default: our Cube Orange+ on USB (if00 = MAVLink). Also /dev/ttyACM0,
                     /dev/ttyTHS1 (TELEM2 on the Jetson UART, baud 921600), udp:0.0.0.0:14550

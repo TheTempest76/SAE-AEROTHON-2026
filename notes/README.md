@@ -21,7 +21,7 @@ source install/setup.bash
 # 1) MuJoCo world flown by the REAL ArduCopter firmware (SITL) + MAVLink bridge
 ros2 launch skyscan_sim sitl.launch.py                     # QGroundControl: connect TCP 127.0.0.1:5762
 
-# 2) Full demo: MuJoCo + ArduPilot SITL + QR detector + autonomous Mission 2
+# 2) Full demo: MuJoCo + ArduPilot SITL + ArUco marker detector + autonomous Mission 2
 ros2 launch skyscan_mission demo.launch.py                 # add headless:=true for no window
 ros2 launch skyscan_mission demo.launch.py show_camera:=true   # also show the gimbal camera + detections
 ros2 launch skyscan_mission demo.launch.py autopilot:=internal # stand-in controller instead of SITL (fast, no ArduPilot)
@@ -45,17 +45,18 @@ pip install --user "empy==3.3.4" pexpect future pymavlink lxml
 cd ~/ardupilot && ./waf configure --board sitl && ./waf copter      # ~4 min
 ```
 
-What the demo does (≈100 s of flight; verified headless with ArduCopter 4.7.2 SITL **and** with the stand-in):
+What the demo does. The ArUco version (2026-10-30) was verified headless with the stand-in autopilot
+(`autopilot:=internal`); the earlier QR version also flew in ArduCopter 4.7.2 SITL. Run it in SITL
+again before trusting the timings.
 
-| Step | What happens | Result in the last SITL run |
+| Step | What happens | Result in the last stand-in run |
 |---|---|---|
 | 1 Lift off | arm in GUIDED, NAV_TAKEOFF to 2 m | ✔ (EKF ready ~45 s after SITL boot) |
-| 2 Scan & get the target | hover over *Target A*, decode QR `SKYSCAN TARGET:T4` | read `T4` |
-| 3 Forward lap | find the forward corridor by the green cloth at its entrance, fly it at 1.2 m (under the arch board), 1 m/s, mapping it with the range sensors | no contact |
-| 4 Search | lawn-mower inside the delivery-zone geofence at 6 m from the corner nearest the corridor exit; every QR is compared with Target A, others skipped; red zones never overflown | T4 spotted, located to ~1 cm, no red-zone events |
-| 5 Deliver | centre over T4 at 5 m, lower the payload on the winch, release on touchdown | payload 5 cm from the T4 centre (stand-in: 6.5 mm) |
-| 6 Exit corridor | turn round, find the 11.5 ft exit corridor by the blue cloth at its mouth, map its 3 obstacles with the range sensors and fly round them | mouth located to 9 cm, no contact |
-| 7 Land | back to the pad, LAND, auto-disarm | ✔ |
+| 2 Read Target A | hover over the *Target A* ArUco marker and read its pattern (`4X4_50:23`): it needs agreeing reads, not one frame | all 9 reads agree |
+| 3 Search | fly straight to the delivery zone (no forward corridor any more), lawn-mower it at 6 m from the corner nearest the drone; every marker's pattern is compared with Target A's, others are skipped; a marker counts only after 3 agreeing sightings at one place; red zones never overflown | the 4 other markers rejected, T4 confirmed 3 of 3 |
+| 4 Deliver | centre over T4 at 5 m, re-read its pattern there (refuses to drop if it reads differently), lower the payload on the winch, release on touchdown | 38 of 38 reads at 5 m are `4X4_50:23`; payload 1 cm from the T4 centre |
+| 5 Exit corridor | turn round, find the 11.5 ft exit corridor by the blue cloth at its mouth, come down in front of it and line up on the blue banner over the mouth, map its 3 obstacles with the range sensors and fly round them | no contact |
+| 6 Land | back to the pad, LAND, auto-disarm | ✔ |
 
 Keyboard teleop in `ros2 run skyscan_sim view`: **Home** arm+takeoff, **End** land, **arrows** move 1 m,
 **PgUp/PgDn** altitude, **Insert** yaw +45°, **= / -** winch out / in, **Delete** release payload,
@@ -72,13 +73,13 @@ skyscan-aerothon/                 <- colcon workspace root (ROS 2 Humble)
 │   ├── skyscan_sim/              <- runs on the laptop: MuJoCo sim + ROS bridge
 │   │   ├── config/
 │   │   │   ├── drone.yaml        <- airframe (dimensions from the 2D sketch), motors, gimbal, winch
-│   │   │   ├── arena.yaml        <- Mission 2 layout: zones, QR markers, corridors, obstacles
+│   │   │   ├── arena.yaml        <- Mission 2 layout: zones, ArUco markers, exit corridor, obstacles
 │   │   │   ├── sim.yaml          <- physics, wind, noise, autopilot choice, SITL settings, stand-in gains
 │   │   │   └── sitl/skyscan_copter.parm <- ArduCopter params for this airframe (frame, motors, rangefinder, speeds)
 │   │   ├── skyscan_sim/
 │   │   │   ├── mjcf.py           <- tiny XML helpers + collision bit masks
 │   │   │   ├── drone_model.py    <- drone.yaml  -> MJCF bodies/actuators/sensors, mixer matrix
-│   │   │   ├── world_builder.py  <- arena.yaml  -> MJCF, QR textures; `ros2 run skyscan_sim build_world`
+│   │   │   ├── world_builder.py  <- arena.yaml  -> MJCF, marker textures; `ros2 run skyscan_sim build_world`
 │   │   │   ├── flight_controller.py <- stand-in for ArduPilot GUIDED mode (cascade PID + geometric attitude)
 │   │   │   ├── sim_core.py       <- ROS-free simulator class (physics, winch, gimbal, camera, events)
 │   │   │   ├── sitl_json.py      <- ArduPilot SITL JSON physics backend (UDP 9002, NED/FRD conversion)
@@ -93,7 +94,8 @@ skyscan-aerothon/                 <- colcon workspace root (ROS 2 Humble)
 │       ├── config/mission.yaml   <- altitudes, speeds, search pattern, corridor names
 │       ├── skyscan_mission/
 │       │   ├── vehicle_interface.py <- ONE API for sim and real drone (backend: sim | mavros)
-│       │   ├── qr_detector.py    <- OpenCV QR decode + projection to map coordinates
+│       │   ├── marker_detector.py <- ArUco read (aruco.py) + projection to map coordinates
+│       │   ├── marker_match.py   <- which marker matches Target A (agreeing sightings per place)
 │       │   └── demo_mission.py   <- baseline Mission 2 state machine
 │       └── launch/demo.launch.py
 └── build/ install/ log/          <- colcon output (git-ignored)
@@ -110,10 +112,10 @@ nodes talk to `skyscan_sim` instead of MAVROS.
 ### 3.1 Everything is generated from YAML
 
 There is no hand-written MuJoCo XML. `world_builder.build_world()` reads the three YAML
-files and writes `~/.cache/skyscan_sim/skyscan_world.xml` (plus QR PNGs in `assets/`) every
+files and writes `~/.cache/skyscan_sim/skyscan_world.xml` (plus marker PNGs in `assets/`) every
 time the sim starts. This is what makes it easy to change:
 
-* the organisers move a QR marker → edit its `center` in `arena.yaml`;
+* the organisers move an ArUco marker → edit its `center` in `arena.yaml` (`id` = its pattern);
 * the frame changes → edit `drone.yaml`;
 * a new kind of object (a gate, a pole, a net) → add a `_build_<type>()` function in
   `world_builder.py` and register it in `BUILDERS`.
@@ -185,7 +187,7 @@ Physics details:
   like a rope: taut when stretched, slack otherwise, and free to swing.
   The winch moves that limit at `speed` m/s.
 * **Release** removes the length limit and hides the line, so the payload is free. The sim
-  then reports where it landed, the nearest QR marker, the distance to it, and whether it is
+  then reports where it landed, the nearest marker, the distance to it, and whether it is
   inside the red zone (`/skyscan/sim/events`). Flying over a `red_zone*` zone is also reported
   there as a `red_zone` event, once per entry.
 * Reeling fully back in re-latches the weld.
@@ -284,8 +286,8 @@ mission nodes connect to MAVROS instead of the sim:
 | `/skyscan/gimbal/cmd` | Vector3 (y = pitch°, z = yaw°) | sim | your SIYI driver node (SIYI SDK over UDP) |
 | `/skyscan/winch/cmd_length`, `/skyscan/winch/release`, `/skyscan/winch/state` | Float32 / Trigger / String(JSON) | sim | your winch driver node (servo / GPIO / MAVLink `DO_SET_SERVO`) |
 | `/skyscan/camera/image_raw`, `camera_info`, `pose` | Image / CameraInfo / PoseStamped | sim renders | A8 mini RTSP → image node; pose from vehicle pose + gimbal attitude |
-| `/skyscan/perception/qr` | String (JSON list) | qr_detector | same node on the Jetson |
-| `/skyscan/perception/zones` | String (JSON list) | zone_detector (red zones, green / blue corridor cloths) | same node on the Jetson |
+| `/skyscan/perception/markers` | String (JSON list: key, id, dict, pixel, corners, px_per_cell, world) | marker_detector | same node on the Jetson |
+| `/skyscan/perception/zones` | String (JSON list) | zone_detector (red zones, blue exit-corridor cloth) | same node on the Jetson |
 | `/skyscan/range/<name>` | Range | sim (rays, `drone.yaml → sensors.range_sensors`) | ultrasonic / lidar driver node |
 | `/skyscan/phase/result`, `/skyscan/phase/start`, `/skyscan/phase/abort` | String (JSON) / Trigger / Trigger | skyscan_phases | skyscan_phases |
 | `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout; the mission does not use the layout) | — |
@@ -303,24 +305,33 @@ the skids.
   setpoint along the straight segment at that speed, so the drone tracks the line instead
   of cutting corners. ArduPilot does the same internally in AUTO; it is essential in the
   corridor.
-* **`qr_detector`**: OpenCV `QRCodeDetector.detectAndDecodeMulti` on every frame, then casts a
-  ray through the QR centre pixel and intersects it with the ground to get map x, y. Image
+* **`marker_detector`** (`aruco.py`): OpenCV ArUco detection on every frame (new and old OpenCV API,
+  so it runs on the laptop's 5.x and the Jetson's 4.5 / 4.8). Accuracy settings (parameters):
+  `dictionaries` (default `4X4_50`: fewest cells, so it reads from farthest), `error_correction`
+  (0.0: only perfect bit patterns), `min_px_per_cell` (3), `valid_ids` (only the ids on the field).
+  `tools/aruco_bench` measured how far each dictionary / size reads and that none of these settings
+  gives wrong patterns. Then it casts a ray through the marker centre pixel and intersects it with
+  the ground to get map x, y. Image
   and camera pose are paired by timestamp with `message_filters.ApproximateTimeSynchronizer`,
   and decoding runs in a worker thread on the newest pair. Both matter: without them the
   estimate was 3.8 m off at 4 m/s.
-* **`zone_detector`**: HSV thresholds for red (no-fly zones), green (forward-corridor entrance cloth) and blue (exit-corridor cloth), a
-  morphological opening to drop QR modules and specks, then each blob outline is projected to the
-  ground like the QR centres. Tune the thresholds (`colors_json` parameter) on real footage.
+* **Matching** (`marker_match.py`, `mission.yaml → markers`): a pattern is a key `"<dictionary>:<id>"`.
+  Target A's pattern is the key most reads agree on (at least `min_agreement`, 80 %). In the field,
+  sightings are grouped by place (`radius` 1.5 m): a place counts once it has `confirm` (3) sightings
+  and 80 % of them agree, so a single misread frame never decides anything. Before the drop the
+  pattern is read again at 5 m, and the drone does not drop if it reads differently.
+* **`zone_detector`**: HSV thresholds for red (no-fly zones) and blue (exit-corridor cloth), a
+  morphological opening to drop marker cells and specks, then each blob outline is projected to the
+  ground like the marker centres. Tune the thresholds (`colors_json` parameter) on real footage.
 * **`search.py`** (no ROS): `DeliveryZone` (geofence from 4 corners, `frame: local` metres or
   `frame: gps` lat/lon + `origin_gps`), lawn-mower lanes from a chosen corner parallel to its
   longer edge, and `RedMap`, an occupancy grid of the red seen so far, inflated by `red_zone.buffer`.
 * **Search speed**: cruise `search.speed` (4 m/s, the ArduPilot `WPNAV_SPEED` cap), slowing to
-  `qr_slow_speed` while a QR that `qr_detector` found but could not decode yet
-  (`/skyscan/perception/qr_candidates`) is in the middle `qr_centre` of the image. Codes already read
-  never slow it down again. The carrot runs at most `max_lead` ahead of the drone, so slow-downs and
+  `marker_slow_speed` while a marker seen in the last 0.5 s is not decided yet (fewer than `confirm`
+  agreeing sightings), so it gets more frames. Decided markers never slow it down again. The carrot runs at most `max_lead` ahead of the drone, so slow-downs and
   stops take effect at once.
 * **Lane spacing** (`search.readable_fraction`, `lane_overlap`): from camera_info, search altitude and
-  camera pitch, the strip across the lane in which a QR can be read. Lanes are spaced to it with
+  camera pitch, the strip across the lane in which a marker can be read. Lanes are spaced to it with
   overlap, and the edge lanes sit half a strip inside the fence. Measure `readable_fraction` on the
   real GoPro.
 * **Search with red zones** (`mission.yaml → delivery_zone, search, red_zone`): lanes are flown
@@ -333,24 +344,32 @@ the skids.
   the geofence corners). Coverage can be measured with `tools/coverage/` (see its README); further
   planned improvements are in [coverage_plans.md](coverage_plans.md).
 * **Locating the target before the drop** (`delivery.refine_pitch`, default = the search tilt):
-  the drone hovers `alt / tan(tilt)` behind the code, facing it, so the code is at the image centre,
-  then averages the projected positions, and only then moves straight over it to lower (with a
-  straight-down camera the hover point is right above the code). If the hover point would be in a
+  the drone hovers `alt / tan(tilt)` behind the marker, facing it, so the marker is at the image centre,
+  re-reads its pattern and averages the projected positions, and only then moves straight over it to
+  lower (with a straight-down camera the hover point is right above the marker). If the hover point would be in a
   red buffer it looks from another side. The touchdown timeout runs on ROS time, so a slow sim does
   not cut it short. (The sim's camera images no longer show MuJoCo's rangefinder ray: drawn from the
-  drone to the ground, it crossed any code right below a straight-down camera and stopped it decoding.)
+  drone to the ground, it crossed any marker right below a straight-down camera and stopped it reading.)
 * **Detector CPU**: both detectors call `cv2.setNumThreads(cv_threads)` (default 1). OpenCV's thread
   pool gives no speed-up at 1280×720 / 10 Hz but kept every core busy (about 200 % per detector)
   and starved the sim; on the Jetson it would starve the flight stack.
-* **Forward corridor** (`mission.yaml → entry_corridor`): after Target A the drone climbs to `alt`,
-  looks from `standoff` m before `expected` along `approach_heading` (then the `sweep` offsets) for a
-  green blob whose long side matches the corridor width, averages its pose and flies in from it.
+* **No forward corridor** (removed 2026-10-30): after Target A the drone climbs to the search
+  height and flies straight to the delivery zone. The QR + entry-corridor version is commit `c84efaa`;
+  [restore_qr_version.md](restore_qr_version.md) has a prompt to bring it back.
 * **Exit corridor** (`mission.yaml → exit_corridor`): after the drop the drone climbs, turns
   towards `expected`, and looks from `standoff` m inside the field (then `sweep` offsets along the
   edge) for a blue blob whose long side matches the corridor width. Its pose gives the mouth and
   heading.
+* **Blue banner while entering** (`exit_corridor.banner`): a blue banner hangs across the mouth with
+  its top at the wall top. The drone comes down to `corridor_alt` `look_dist` (4 m) in front of the
+  mouth, looks level, and `zone_detector` reports the banner as directions from the camera (it is above
+  the horizon, so it cannot be put on the ground). Its left and right edges and its known width give the
+  distance to it and where its middle is across the axis, so the mouth is placed from the banner. If it
+  is not seen (fewer than `min_sightings`), the cloth's estimate is used. It needs a camera that can look
+  level: the sim's gimbal can, but the real drone's fixed down camera cannot (set `enabled: false`
+  there, or fit a forward camera).
 * **Inside a corridor** (`corridor_nav.py`, `mission.yaml → corridor_nav, range_sensors`): no
-  ground truth. Width and length come from the rules (`entry_corridor/exit_corridor → width, length`),
+  ground truth. Width and length come from the rules (`exit_corridor → width, length`),
   everything else from the three range sensors (`/skyscan/range/us_front|left|right`). Every
   reading is ray-cast into an occupancy grid (0.1 m cells, log-odds) in the corridor frame. A cell is
   free only once a ray has passed through it, so unseen space counts as blocked. The planner picks a
@@ -362,7 +381,7 @@ the skids.
   to `climb_alt` and flies over the corridor as a last resort. Roll and pitch are ignored and so is
   the ~15° ultrasonic cone (a reading is treated as one ray), so give `clearance` some margin on the
   real drone.
-* **`demo_mission`**: the 7-step script in the table in §1. Read it as a *baseline*: it is linear,
+* **`demo_mission`**: the 6-step script in the table in §1. Read it as a *baseline*: it is linear,
   with timeouts, and has no recovery behaviours.
 
 ---
@@ -373,7 +392,7 @@ the skids.
 
 ```
           ┌──────────────── Jetson Orin Nano (Ubuntu 22.04 / JetPack 6, ROS 2 Humble) ─────────────┐
-camera ──►│ image node ─► perception (QR, obstacles) ─► mission state machine ─► MAVROS ──serial/UDP──┼─► Cube Orange+ (ArduPilot)
+camera ──►│ image node ─► perception (markers, obstacles) ─► mission state machine ─► MAVROS ──serial/UDP──┼─► Cube Orange+ (ArduPilot)
 gimbal ◄──│ SIYI driver ◄─────────────────────────────┘                    ▲                        │      EKF3, GUIDED mode,
 winch  ◄──│ winch driver ◄─────────────────────────────────────────────────┘                        │      attitude/position control
           └─────────────────────────────────────────────────────────────────────────────────────────┘
@@ -418,7 +437,7 @@ also for the real drone.
 
 ### 4.4 Phased testing (`src/skyscan_phases`)
 
-Field testing goes one capability at a time: preflight, hover, box, QR read, QR locate,
+Field testing goes one capability at a time: preflight, hover, box, marker read, marker locate,
 obstacle stop, winch, corridor, then the full mission. Each phase climbs the same ladder
 (sim → SITL → bench → field with pilot take-off → field with auto take-off) and has a numeric
 pass gate. Fixes for failures go into the main packages, not the phase code. See
@@ -432,10 +451,10 @@ return False and lands. With `land=False` it only stops the setpoints, for when 
 
 | I want to… | Edit |
 |---|---|
-| Move a QR, change its content or colour, resize the red zone | `src/skyscan_sim/config/arena.yaml` |
+| Move a marker, change its pattern (`id`, `dictionary`) or size, resize the red zone | `src/skyscan_sim/config/arena.yaml` |
 | Delivery-zone geofence corners (map metres or GPS), search lanes, red-zone buffer, exit search | `src/skyscan_mission/config/mission.yaml` (keep `delivery_zone` matching the `field` zone in the sim) |
 | Change corridor size, add or move obstacles | the `corridor` objects in `arena.yaml` (`obstacles: along / side / depth / thickness / height`, `arch: end / height`) |
-| Add poles, boxes, extra zones | add `type: box / cylinder / zone / qr` entries to `arena.yaml` |
+| Add poles, boxes, extra zones | add `type: box / cylinder / zone / aruco` entries to `arena.yaml` |
 | Add a new object *type* | write `_build_<type>()` in `world_builder.py` and add it to `BUILDERS` |
 | Change frame dimensions, masses, motors, props | `src/skyscan_sim/config/drone.yaml` |
 | Payload mass / size, line length, winch speed | `drone.yaml → winch` |
@@ -507,7 +526,7 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
   battery 0.00 V, EKF in constant-position mode. GUIDED needs a GPS position, so the bridge's
   arm service will wait until the GPS/compass module is detected and has a fix.
   Props cannot be removed, so no motor tests on the bench.
-* **QR on the real camera (2026-10-29).** The Osmo Action 4 is a UVC webcam on `/dev/video0`
+* **QR on the real camera (2026-10-29, before the switch to ArUco).** The Osmo Action 4 is a UVC webcam on `/dev/video0`
   (1920x1080 MJPG, ~25 fps). `ros2 run skyscan_mission uvc_camera` publishes it to
   `/skyscan/camera/image_raw` (no camera_info until it is calibrated). `qr_detector` now takes
   `decoder:=zbar|opencv` (default zbar: `pip install --user pyzbar`, needs `libzbar0`) and
@@ -524,9 +543,9 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
   ArduPilot can also enforce it: upload it as an exclusion fence polygon (`FENCE_TYPE` with polygon).
 * **Straight-down camera pose.** `ros2 run skyscan_mission camera_pose` turns
   `/mavros/local_position/pose` into `/skyscan/camera/pose` (params `offset`, `image_top_yaw_deg`;
-  default: image top = drone nose). qr_detector undistorts with camera_info (plumb_bob or
+  default: image top = drone nose). marker_detector undistorts with camera_info (plumb_bob or
   equidistant). `uvc_camera calibration_file:=...` publishes camera_info; without a calibration,
-  codes decode but get no ground position and the search cannot match them.
+  markers are read but get no ground position and the search cannot match them.
   With a straight-down camera, 8 m lane spacing leaves T1/T2 ~6 m from the nearest lane: use ~5 m.
 * **SITL start-up takes ~45 s** before arming is possible: EKF alignment, GPS lock, then
   "EKF3 IMU0 is using GPS". The bridge's arm service waits for it (up to 120 s).
@@ -537,8 +556,9 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
 
 ## 8. Assumptions about the arena (Figure 3) – check on event day
 
-Given by the organisers: corridors 22 ft (6.71 m) long, 11.5 ft (3.505 m) between walls, 8 ft
-(2.44 m) walls with an open top, a 1.5 ft (0.46 m) arch board across the entrance (assumed hung
+Given by the organisers: ArUco markers (Target A, and a different pattern on each delivery marker);
+one corridor, the exit corridor: 22 ft (6.71 m) long, 11.5 ft (3.505 m) between walls, 8 ft
+(2.44 m) walls with an open top, a 1.5 ft (0.46 m) arch board across its mouth (assumed hung
 at the wall top: 6.5 ft / 1.98 m clear below it); 3 exit-corridor obstacles, standing boards
 3.5 × 6 ft (1.07 × 1.83 m); red zone 10 × 10 ft (3.05 m), #FF0000 with a 1-inch white border;
 field 40 × 30 m; payload lowered from 5 m. **Everything else was scaled off the picture or assumed:**
@@ -546,13 +566,13 @@ field 40 × 30 m; payload lowered from 5 m. **Everything else was scaled off the
 | Object | Centre (x, y) m | Size |
 |---|---|---|
 | Take-off/landing zone | (0, 0) | 3 × 8 m |
-| Target A QR | (3.2, 0) | 1.0 m |
-| Forward corridor | x 8.79 → 15.5, y = +2.5 | 6.71 × 3.505 × 2.44 m, solid white walls, open top, no coloured floor, green cloth 1 m deep and the arch board across its west (entrance) mouth |
-| Exit corridor (return) | x 8.79 → 15.5, y = −2.5 | 6.71 × 3.505 × 2.44 m, solid white walls, open top, no coloured floor, blue cloth 1 m deep and the arch board across its east (field-side) mouth, 3 boards (1.07 m across, 1.83 m tall, 5 cm thick) against alternate walls at 1.5 m (south), 3.35 m (north), 5.2 m (south) from the west end (placement assumed) |
+| Target A ArUco marker | (3.2, 0) | 1.0 m black square (ASSUMED), `4X4_50` id 23 (= T4) |
+| Exit corridor (return) | x 8.79 → 15.5, y = −2.5 | 6.71 × 3.505 × 2.44 m, solid white walls, open top, no coloured floor, blue cloth 1 m deep and the blue banner (arch board) across its east (field-side) mouth, 3 boards (1.07 m across, 1.83 m tall, 5 cm thick) against alternate walls at 1.5 m (south), 3.35 m (north), 5.2 m (south) from the west end (placement assumed) |
 | Field | (35.5, 0) | 40 × 30 m |
 | Red zone | (42.9, 2.4) | 3.048 × 3.048 m (10 ft), 1-inch white border |
-| QR markers T1…T5 | (22.2, 10.6), (48.8, 11.0), (23.0, −3.2), (32.6, −11.1), (43.4, −7.9) | 1.5 m |
+| ArUco markers T1…T5 | (22.2, 10.6), (48.8, 11.0), (23.0, −3.2), (32.6, −11.1), (43.4, −7.9) | 1.0 m (ASSUMED), `4X4_50` ids 3, 11, 17, 23, 42 |
 
-QR contents are placeholders: Target A = `SKYSCAN TARGET:T4`, field markers = `SKYSCAN T1`…`T5`.
-Change them in `arena.yaml` once the real format is known; the mission's parsing is in
-`demo_mission.py` (`TARGET:` prefix, last word = id).
+Marker size, dictionary and ids are placeholders until the organisers publish them. Change them in
+`arena.yaml` (`defaults.aruco_size / aruco_dictionary`, per-marker `id`), in `marker_detector`'s
+parameters (`dictionaries`, `valid_ids`) and in `mission.yaml → scan.fallback_key`. Re-run
+`tools/aruco_bench` for the real size.

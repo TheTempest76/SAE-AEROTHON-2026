@@ -1,15 +1,16 @@
 """Baseline end-to-end Mission 2 run - a starting point, not the final mission logic.
 
-    lift off -> read Target A -> find the forward corridor by the green cloth at its entrance, fly it
-    -> lawn-mower over the delivery zone (geofence from mission.yaml), starting at the corner
-       nearest the corridor exit; every QR is compared with Target A, others are skipped
+    lift off -> read the Target A ArUco marker (its pattern = the delivery marker to find)
+    -> fly straight to the delivery zone (geofence from mission.yaml) and lawn-mower it, starting at
+       the corner nearest the drone; every marker's pattern is compared with Target A's, others are
+       skipped. A marker counts only after several agreeing sightings at one place (marker_match.py)
     -> lanes spaced to the camera's readable footprint; red zones seen by the camera are never flown
        over: the first time a lane runs into one, circle it at a safe distance (maps it and covers the
        strip beside it), keep mowing in front of it, and sweep the part behind it once it is beside us
-    -> centre over the matching QR at 5 m -> lower payload, release on touchdown
+    -> centre over the matching marker at 5 m (re-checking its pattern) -> lower payload, release
     -> turn round, find the exit corridor by the blue cloth at its mouth, fly it -> land
 
-Corridors: the camera finds each mouth (cloth pose); inside, the obstacles are mapped live from the
+Exit corridor: the camera finds its mouth (cloth pose); inside, the obstacles are mapped live from the
 range sensors (/skyscan/range/*) into an occupancy grid (corridor_nav.CorridorMap) and the drone
 flies lanes through cells the sensors have seen free, sweeping its yaw when the way ahead is unknown.
 
@@ -34,6 +35,7 @@ from sensor_msgs.msg import CameraInfo, Range
 from std_msgs.msg import String
 
 from .corridor_nav import CorridorMap
+from .marker_match import MarkerTracks, vote
 from .search import DeliveryZone, RedMap, gps_to_local
 from .vehicle_interface import Vehicle
 
@@ -59,12 +61,14 @@ class DemoMission(Node):
         self.frame = self.zone.lanes(0, 0.0, 1.0)[0]  # lane frame for path planning; the search resets it
         self._red_q = collections.deque()  # outlines from the callback, merged into self.red by the mission thread
         self._red_blobs = 0
-        self.qr = []      # recent detections
-        self.qr_cand = []  # recent QRs found but not decoded yet
-        self.qr_known = {}  # decoded data -> world xy, so a known code does not slow us again
-        self.cloths = {"green": [], "blue": []}  # recent blobs of the corridor entrance cloths
+        mk = self.cfg["markers"]
+        self.markers = []   # recent marker detections (2 s)
+        self._mk_q = collections.deque()  # detections not yet seen by the search
+        self.tracks = MarkerTracks(mk["confirm"], mk["radius"], mk["min_agreement"])
+        self.cloths = {"blue": []}  # recent blobs of the exit-corridor cloth
+        self.banners = []  # recent blue blobs above the horizon (the banner over the exit corridor)
         self.rejected = set()
-        self.target_raw = None
+        self.target = None  # pattern key of Target A, e.g. "4X4_50:23"
         self._deadline = None
         self.cmap = None      # CorridorMap of the corridor being flown; range readings go into it
         self._cmap_lock = threading.Lock()
@@ -72,8 +76,7 @@ class DemoMission(Node):
         self.circled = []     # a red cell of every red zone already circled
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info",
                                  lambda m: setattr(self, "cam", (m.k[0], m.width)), 10)
-        self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, 10)
-        self.create_subscription(String, "/skyscan/perception/qr_candidates", self._on_qr_cand, 10)
+        self.create_subscription(String, "/skyscan/perception/markers", self._on_markers, 10)
         self.create_subscription(String, "/skyscan/perception/zones", self._on_zones, 10)
         for rs in self.cfg["range_sensors"]:
             rs = {**rs, "pos": np.array(rs["pos"], float), "dir": np.array(rs["dir"], float) / np.linalg.norm(rs["dir"])}
@@ -90,26 +93,25 @@ class DemoMission(Node):
             self.red.add_polygon([c + R @ np.array(p) for p in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))])
             self.get_logger().info(f"no-fly zone '{z.get('name', '?')}' at {np.round(c, 1)} loaded into the red map")
 
-    def _on_qr(self, m):
+    def _on_markers(self, m):
         now = time.monotonic()
-        self.qr = [d for d in self.qr if now - d["rx"] < 2.0]
+        self.markers = [d for d in self.markers if now - d["rx"] < 2.0]
         for d in json.loads(m.data):
             d["rx"] = now
-            self.qr.append(d)
-
-    def _on_qr_cand(self, m):
-        now = time.monotonic()
-        self.qr_cand = [d for d in self.qr_cand if now - d["rx"] < 0.5]
-        for d in json.loads(m.data):
-            d["rx"] = now
-            self.qr_cand.append(d)
+            self.markers.append(d)
+            self._mk_q.append(d)
 
     def _on_zones(self, m):
         now = time.monotonic()
         for k in self.cloths:
             self.cloths[k] = [d for d in self.cloths[k] if now - d["rx"] < 1.0]
+        self.banners = [d for d in self.banners if now - d["rx"] < 1.0]
         for d in json.loads(m.data):
-            if d["color"] == "red":
+            if d["world"] is None:  # above the horizon: only the banner is of use
+                if d["color"] == "blue" and not d["edge"]:
+                    d["rx"] = now
+                    self.banners.append(d)
+            elif d["color"] == "red":
                 self._red_q.append(d["world"])
             elif d["color"] in self.cloths:
                 d["rx"] = now
@@ -126,13 +128,25 @@ class DemoMission(Node):
         with self._cmap_lock:
             cmap.add_ray(v.pos[:2] + R @ rs["pos"], R @ rs["dir"], m.range, m.max_range)
 
-    def wait_qr(self, pred, timeout):
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
-            for d in list(self.qr):
-                if pred(d):
-                    return d
+    def _read_target_a(self, sc):
+        """Hover over Target A and read its pattern: the key most reads agree on once `confirm` reads
+        are in (only markers seen near target_A count). None if it cannot be read reliably."""
+        mk, keys, t0 = self.cfg["markers"], [], time.monotonic()
+        self.markers.clear()
+        ta = self._xy(sc["target_A"])
+        while time.monotonic() - t0 < sc["timeout"]:
+            now = time.monotonic()
+            for d in [d for d in self.markers if d.get("_used") is None]:
+                d["_used"] = True
+                if d["world"] is None or np.linalg.norm(np.subtract(d["world"], ta)) < sc["radius"]:
+                    keys.append(d["key"])
+            key, share, ok = vote(keys, mk["min_agreement"])
+            if len(keys) >= 3 * mk["confirm"] and ok or now - t0 > sc["timeout"] / 2 and len(keys) >= mk["confirm"] and ok:
+                self.get_logger().info(f"   Target A pattern {key}: {share:.0%} of {len(keys)} reads agree")
+                return key
             time.sleep(0.05)
+        key, share, _ = vote(keys, mk["min_agreement"])
+        self.get_logger().error(f"   Target A not read reliably ({len(keys)} reads, best {key} at {share:.0%})")
         return None
 
     def _xy(self, p):
@@ -144,40 +158,35 @@ class DemoMission(Node):
     def run(self):
         c, v, log = self.cfg, self.v, self.get_logger()
         v.wait_ready()
-        log.info("1/7 lift off")
+        log.info("1/6 lift off")
         v.gimbal(-90.0)
         v.arm()
         v.takeoff(c["takeoff_alt"])
 
-        log.info("2/7 read Target A")
-        ta = c["scan"]["target_A"]
-        v.goto([ta[0], ta[1], c["scan"]["alt"]], yaw=0.0, tol=0.3)
-        d = self.wait_qr(lambda d: "TARGET:" in d["data"], c["scan"]["timeout"])
-        if d:
-            self.target_raw = d["data"].strip()
-            self.target = self.target_raw.split("TARGET:")[1].strip()
-        else:
-            self.target = c["scan"]["fallback_target"]
-        log.info(f"   target = {self.target} ({'read' if d else 'FALLBACK'})")
+        log.info("2/6 read Target A")
+        sc = c["scan"]
+        ta = self._xy(sc["target_A"])
+        v.goto([ta[0], ta[1], sc["alt"]], yaw=0.0, tol=0.3)
+        self.target = self._read_target_a(sc)
+        if self.target is None:
+            self.target = sc["fallback_key"]
+        log.info(f"   target pattern = {self.target}")
 
-        log.info("3/7 forward corridor")
-        fwd = self._enter()
-
-        log.info("4/7 search the delivery zone")
+        log.info("3/6 search the delivery zone")
         s = c["search"]
-        v.goto([fwd[0], fwd[1], s["alt"]], yaw=v.yaw, tol=0.5)
+        v.goto([ta[0], ta[1], s["alt"]], yaw=v.yaw, tol=0.5)
         hit = self._search(s)
         if hit is None:
             log.error("target not found - returning")
         else:
-            log.info(f"5/7 deliver to {self.target} at {np.round(hit, 2)}")
+            log.info(f"4/6 deliver to {self.target} at {np.round(hit, 2)}")
             self._transit(hit, s["alt"])
             self._deliver(hit)
 
-        log.info("6/7 exit corridor")
+        log.info("5/6 exit corridor")
         self._exit()
 
-        log.info("7/7 land")
+        log.info("6/6 land")
         v.goto([0.0, 0.0, c["takeoff_alt"]], yaw=0.0, tol=0.3)
         v.land()
         for e in v.events:
@@ -185,43 +194,27 @@ class DemoMission(Node):
         log.info("mission complete")
 
     # ------------------------------------------------------------------ perception helpers
-    def _qr_matches(self, d):
-        """Same code as Target A: identical content, or the id after TARGET: is its last word."""
-        data = d["data"].strip()
-        if "TARGET:" in data or not d["world"]:
-            return False
-        return data == self.target_raw or data.split()[-1] == self.target
-
-    def _scan_qr(self):
-        """World xy of the target QR if it is in view inside the zone; logs every other code once."""
-        for d in list(self.qr):
-            if not d["world"] or not self.zone.contains(d["world"], -1.0):
-                continue
-            self.qr_known[d["data"]] = d["world"]
-            if self._qr_matches(d):
-                self.get_logger().info(f"   spotted {d['data']} near {np.round(d['world'], 2)} - matches Target A")
-                return np.array(d["world"])
-            if d["data"] not in self.rejected and "TARGET:" not in d["data"]:
-                self.rejected.add(d["data"])
-                self.get_logger().info(f"   QR '{d['data']}' near {np.round(d['world'], 2)} is not "
-                                       f"{self.target} - moving on")
-        return None
-
-    def _qr_to_read(self):
-        """An undecoded QR near the image centre that is not a code we already read: slow down for it."""
-        s = self.cfg["search"]
-        w = s["qr_centre"] / 2
-        known = list(self.qr_known.values())
+    def _scan_marker(self):
+        """Feed new sightings inside the zone into the tracks. World xy of the target once a place is
+        decided as Target A's pattern; every other decided marker is logged once."""
         now = time.monotonic()
-        for d in list(self.qr_cand):
-            if now - d["rx"] > 0.5:
+        while self._mk_q:
+            d = self._mk_q.popleft()
+            if d["world"] and self.zone.contains(d["world"], -1.0):
+                self.tracks.add(d["key"], d["world"], now)
+        for p in self.tracks.places:
+            dec = self.tracks.decided(p)
+            if dec is None:
                 continue
-            u, vv = d["pixel_norm"]
-            if abs(u - 0.5) > w or abs(vv - 0.5) > w:
-                continue
-            if d["world"] and any(np.linalg.norm(np.subtract(d["world"], k)) < 1.5 for k in known):
-                continue
-            return d
+            key, xy = dec
+            if key == self.target:
+                self.get_logger().info(f"   spotted {key} near {np.round(xy, 2)} - matches Target A "
+                                       f"({p['keys'].count(key)} of {len(p['keys'])} sightings)")
+                return np.array(xy)
+            tag = (key, tuple(np.round(xy)))
+            if tag not in self.rejected:
+                self.rejected.add(tag)
+                self.get_logger().info(f"   marker {key} near {np.round(xy, 2)} is not {self.target} - moving on")
         return None
 
     def _update_red(self):
@@ -266,7 +259,7 @@ class DemoMission(Node):
 
     def _fly(self, b, check=None, watch_red=True, timeout=120.0, turn=True):
         """Straight line to b (xyz) at cruise speed, facing the way we go so the camera looks ahead;
-        slows to qr_slow_speed while an unread QR is near the image centre.
+        slows to marker_slow_speed while a marker in view is not decided yet (needs more sightings).
 
         Returns ("done", None) | ("found", check()) | ("red", None) after backing off from a red
         zone ahead | ("timeout", None) | ("abort", None).
@@ -301,11 +294,9 @@ class DemoMission(Node):
                     self._back_off(d2, yaw, dblk)
                     return "red", None
             now = v.ros_time()
-            if self._qr_to_read() is not None:
-                if now >= slow_until:
-                    self.get_logger().info("   QR in the middle of the frame - slowing down to read it")
-                slow_until = now + s["qr_slow_hold"]
-            speed = s["qr_slow_speed"] if now < slow_until else s["speed"]
+            if check is not None and self.tracks.undecided_recent(time.monotonic()):
+                slow_until = now + s["marker_slow_hold"]
+            speed = s["marker_slow_speed"] if now < slow_until else s["speed"]
             # carrot: advance at `speed`, but never more than max_lead ahead of the drone, so a
             # slow-down or a stop takes effect at once instead of after the drone catches up
             along = float((v.pos - a) @ seg) / L
@@ -372,7 +363,7 @@ class DemoMission(Node):
 
     # ------------------------------------------------------------------ search
     def _readable_halfwidth(self, s):
-        """Half-width (m) of the ground strip, across the lane, in which a QR can be read: the middle
+        """Half-width (m) of the ground strip, across the lane, in which a marker can be read: the middle
         `readable_fraction` of the image width, at the image centre, from search alt and camera pitch."""
         if self.cam is None:
             return None
@@ -421,7 +412,7 @@ class DemoMission(Node):
                 log.info("   ring meets the geofence - going round the other way")
                 direction, reversed_once = -direction, True
                 continue
-            r = self._fly(np.r_[tgt, s["alt"]], self._scan_qr, turn=False)
+            r = self._fly(np.r_[tgt, s["alt"]], self._scan_marker, turn=False)
             if r[0] in ("found", "timeout", "abort"):
                 return r
             ang = math.atan2(v.pos[1] - ctr[1], v.pos[0] - ctr[0])
@@ -456,10 +447,10 @@ class DemoMission(Node):
         def sweep(t, lo, hi):
             """Fly one lane piece from its nearer end; a red zone ahead cuts it and queues the rest."""
             a_s, b_s = (lo, hi) if np.linalg.norm(v.pos[:2] - P(lo, t)) <= np.linalg.norm(v.pos[:2] - P(hi, t)) else (hi, lo)
-            r = self._transit(P(a_s, t), s["alt"], self._scan_qr)
+            r = self._transit(P(a_s, t), s["alt"], self._scan_marker)
             if r[0] != "done":
                 return r
-            r = self._fly(np.r_[P(b_s, t), s["alt"]], self._scan_qr)
+            r = self._fly(np.r_[P(b_s, t), s["alt"]], self._scan_marker)
             d2 = np.sign(b_s - a_s) * u
             if r[0] == "red" or (r[0] == "done" and not self.red.clear(v.pos[:2], v.pos[:2] + d2 * 3.0)):
                 # the lane runs into a red zone (now, or at its planned end): circle it once
@@ -547,17 +538,22 @@ class DemoMission(Node):
             back = alt / math.tan(math.radians(abs(pitch))) if abs(pitch) < 89.0 else 0.0
             look = xy - fwd * back
             v.goto([look[0], look[1], alt], yaw=yaw, tol=0.2, settle=1.0, speed_tol=0.2, timeout=30)
-            self.qr.clear()
+            self.markers.clear()
             v.sleep(dl["refine_time"])
-            raw = list(self.qr)
-            pts = [d["world"] for d in raw if self._qr_matches(d) and np.linalg.norm(np.array(d["world"]) - xy) < 5.0]
-            if pts:
+            near = [d for d in list(self.markers) if d["world"] and np.linalg.norm(np.array(d["world"]) - xy) < 3.0]
+            key, share, ok = vote([d["key"] for d in near], self.cfg["markers"]["min_agreement"])
+            pts = [d["world"] for d in near if d["key"] == self.target]
+            if near and key != self.target:
+                self.get_logger().error(f"   refine @ {alt} m: the marker here reads {key} ({share:.0%}), "
+                                        f"not {self.target} - not delivering")
+                return
+            if pts and ok:
                 xy = np.median(pts, axis=0)
                 seen += 1
-                if seen >= 2 and alt == dl["drop_alt"]:
-                    break
-            self.get_logger().info(f"   refine @ {alt} m: {len(pts)} sightings of {len(raw)} QR reads "
-                                   f"{sorted({d['data'] for d in raw})} -> {np.round(xy, 2)}")
+            self.get_logger().info(f"   refine @ {alt} m: {len(pts)} of {len(near)} reads are {self.target} "
+                                   f"-> {np.round(xy, 2)}")
+            if seen >= 2 and alt == dl["drop_alt"]:
+                break
         if self.red.blocked(xy):
             self.get_logger().error(f"   refined target {np.round(xy, 2)} is in a red / no-fly zone - not delivering")
             return
@@ -626,11 +622,15 @@ class DemoMission(Node):
         mouth, axis = found
         heading = math.atan2(axis[1], axis[0])
         log.info(f"   {e['name']} mouth at {np.round(mouth, 2)}, heading {math.degrees(heading):.1f} deg")
+        low = e.get("banner", {}).get("enabled", False)  # the banner look leaves us low in front of the mouth
+        if low:
+            mouth = self._line_up_on_banner(e, mouth, axis, alt)
         cmap = CorridorMap(mouth, axis, e["width"], e["length"], n["cell"])
         radius, z = n["drone_radius"] + n["clearance"], c["corridor_alt"]
         a_end = e["length"] + c["corridor_margin"]
         start = cmap.to_world(-c["corridor_margin"], 0.0)
-        self._transit(start, alt)
+        if not low:
+            self._transit(start, alt)
         v.goto([*start, z], yaw=heading, tol=0.3, settle=0.5, speed_tol=0.3)
         cmap.mark_body(v.pos[:2], radius)  # came down here in the open: nothing within the clearance
         self.cmap = cmap
@@ -667,6 +667,39 @@ class DemoMission(Node):
         log.info(f"   corridor flown in {time.monotonic() - t0:.0f} s, {sweeps} sweeps, "
                  f"{len(inner)} obstacle cells mapped inside the walls")
         return cmap.to_world(a_end, 0.0)
+
+    def _line_up_on_banner(self, e, mouth, axis, alt):
+        """While entering: come down `look_dist` m in front of the mouth, look level at the blue banner
+        hung across it, and take the mouth from the banner: its left and right edges, seen as directions
+        from the camera, and its known width give the distance to it and where its middle is across
+        the axis. Keeps the cloth's estimate if the banner is not seen (e.g. a fixed down camera)."""
+        b, v, log = e["banner"], self.v, self.get_logger()
+        heading = math.atan2(axis[1], axis[0])
+        look = mouth - axis * b["look_dist"]
+        self._transit(look, alt)
+        v.goto([look[0], look[1], self.cfg["corridor_alt"]], yaw=heading, tol=0.3, settle=0.5, speed_tol=0.3)
+        v.gimbal(b["camera_pitch"])
+        self._turn(heading)
+        self.banners.clear()
+        v.sleep(b["look_time"])
+        est = []
+        for d in list(self.banners):
+            aL, aR = (math.radians(a) - heading for a in d["az_deg"][::-1])  # left edge = larger azimuth
+            tl, tr = math.tan(wrap(aL)), math.tan(wrap(aR))
+            if tl - tr < 1e-3:
+                continue
+            D = b["width"] / (tl - tr)                 # distance from the camera to the banner, along the axis
+            lat = D * (tl + tr) / 2                    # its middle, left of the axis through the camera
+            cam = np.array(d["cam"][:2])
+            est.append(cam + axis * D + np.array([-axis[1], axis[0]]) * lat)
+        v.gimbal(self.cfg["search"]["camera_pitch"])
+        if len(est) < b["min_sightings"]:
+            log.warn(f"   blue banner not seen ({len(est)} sightings) - entering by the cloth estimate")
+            return mouth
+        new = np.median(est, axis=0)
+        log.info(f"   blue banner over the mouth at {np.round(new, 2)} ({len(est)} sightings; "
+                 f"cloth said {np.round(mouth, 2)}, {np.linalg.norm(new - mouth):.2f} m apart)")
+        return new
 
     def _sweep(self, heading, n):
         """Hover and swing the yaw +-sweep about the axis: the front sensor fans out ahead and the side
@@ -714,17 +747,6 @@ class DemoMission(Node):
         out = cmap.to_world(a_end, 0.0)
         v.goto([out[0], out[1], n["climb_alt"]], yaw=heading, tol=0.4)
         return out
-
-    def _enter(self):
-        """After Target A: find the green cloth at the forward corridor's entrance and fly the corridor."""
-        e = self.cfg["entry_corridor"]
-        self.v.gimbal(self.cfg["search"]["camera_pitch"])
-        exp = self._xy(e["expected"])
-        h = math.radians(e["approach_heading"])
-        d = np.array([math.cos(h), math.sin(h)])
-        self.get_logger().info(f"   looking for the green cloth (expected near {np.round(exp, 1)})")
-        found = self._find_cloth("green", e, exp - d * e["standoff"], h, np.array([-d[1], d[0]]), e["alt"])
-        return self._fly_corridor(e, found, e["alt"])
 
     def _exit(self):
         """Turn round, find the blue cloth at the exit corridor's mouth, fly the corridor from there."""

@@ -12,7 +12,7 @@ full mission (section 7). Read that section before flying the whole mission.
  Laptop ── Wi-Fi/LAN ──  Jetson Orin Nano ── USB ──  Cube Orange+ (ArduPilot)  ── RC receiver ── your RC
  browser: bench console   mavlink_bridge                GUIDED: follows the Jetson          (pilot, always wins)
  (QGroundControl, opt.)   uvc_camera, camera_pose       LOITER/LAND/RTL: ignores it
-                          qr_detector, zone_detector    failsafes, fence
+                          marker_detector, zone_detector failsafes, fence
                           a phase (runner) or demo_mission
                           jetson_agent.py (serves the console)
 ```
@@ -48,11 +48,12 @@ Everything in `mission.yaml` is in the **map frame**:
 | `mission.yaml` key | What | How to get it on the field |
 |---|---|---|
 | `delivery_zone` | the 4 corners of the search geofence | GPS (section 3), or metres E/N |
-| `scan.target_A` | the Target A QR | metres E/N from the pad (tape and compass), or GPS converted (section 3) |
-| `entry_corridor.expected`, `approach_heading` | rough entrance of the forward corridor, and the direction into it | same. Only needs to be within a few metres: the camera finds the green cloth from there |
-| `exit_corridor.expected`, `approach_heading` | rough field-side mouth of the exit corridor, direction into it from the field | same. The camera finds the blue cloth |
-| `entry_corridor/exit_corridor.width, length` | corridor size (rules: 11.5 ft × 22 ft) | from the rules. Board positions are **not** needed: the range sensors map them in flight |
-| `no_fly` | measured red zones (optional) | centre + size in metres, or leave `[]`: the camera avoids red it sees |
+| `scan.target_A` | the Target A ArUco marker | **same frame as `delivery_zone`**: `[lat, lon]` with `frame: gps`, metres E/N with `frame: local`. Within ~`scan.radius` (3 m) is enough |
+| `scan.fallback_key` | pattern to search for if Target A can't be read reliably | e.g. `"4X4_50:23"`: only if you know it |
+| `exit_corridor.expected`, `approach_heading` | rough field-side mouth of the exit corridor, direction into it from the field | `expected` in the same frame as `delivery_zone`; within a few metres is enough, the camera finds the blue cloth |
+| `exit_corridor.width, length` | corridor size (rules: 11.5 ft × 22 ft) | from the rules. Board positions are **not** needed: the range sensors map them in flight |
+| `exit_corridor.banner` | the blue banner over the mouth, looked at level while entering | `width` = banner width. **Set `enabled: false` on a drone whose camera only looks down**: it cannot see the banner (the drone then enters by the cloth alone) |
+| `no_fly` | measured red zones (optional) | centre + size, **always metres**, or leave `[]`: the camera avoids red it sees |
 | (landing) | the mission lands at map `[0, 0]` | that is the take-off pad by definition |
 
 ---
@@ -93,7 +94,8 @@ flies outside it on purpose to reach it (start area, corridors). You can give th
    print(DeliveryZone.from_config(z).corners.round(1))"
    ```
 
-5. The other positions (Target A, corridor mouths) are metres only. To turn a GPS reading into metres:
+5. With `frame: gps`, give `scan.target_A` and `exit_corridor.expected` as `[lat, lon]` too: they are read
+   in the same frame as the geofence. `no_fly` is always metres. To turn a GPS reading into metres:
 
    ```bash
    python3 -c "from skyscan_mission.search import gps_to_local as g; print(g([LAT, LON], [PAD_LAT, PAD_LON]))"
@@ -109,6 +111,23 @@ without a rebuild.
 the *whole* arena (pad, corridors and field, a few metres larger), with `FENCE_ENABLE=1`,
 `FENCE_ALT_MAX` (e.g. 10 m) and `FENCE_ACTION` = RTL or LAND. This one runs on the Cube and works even
 if the Jetson crashes. The `delivery_zone` above only steers the search.
+
+### The ArUco markers
+
+Target A shows a pattern, and the delivery zone has several markers, each with a different pattern.
+The target is the one whose pattern matches Target A's. A pattern is a key `"<dictionary>:<id>"`.
+
+* **Dictionary and ids.** Find out which dictionary the organisers use (assumed `4X4_50`) and which
+  ids are on the field. Pass both to the detector, so nothing else can match:
+  `ros2 run skyscan_mission marker_detector --ros-args -p dictionaries:=4X4_50 -p valid_ids:=3,11,17,23,42`.
+  `phase.launch.py` starts it with defaults (all ids of `4X4_50`).
+* **Accuracy settings** (detector parameters): `error_correction 0.0` accepts only perfect bit
+  patterns, and `min_px_per_cell 3` ignores markers too small in the image. The mission then needs 3
+  agreeing sightings at one place, with 80 % agreement (`mission.yaml → markers`), and re-reads the
+  pattern at the 5 m drop height before lowering. How these were chosen, and how far each dictionary
+  and size reads: `tools/aruco_bench/README.md`.
+* **Check on the field.** Before the mission, run `p3_marker_read` with `expect_key` set to one
+  delivery marker and `alt` at the search height. It must pass with `wrong_read_rate` 0.
 
 ---
 
@@ -139,7 +158,7 @@ on the Jetson:
 # T1: bring-up (bridge, camera, camera pose); wait for "heartbeat from system 1"
 ros2 launch skyscan_mission drone.launch.py camera_calibration:=$HOME/osmo.yaml
 # T2, T3: detectors (the phase launch normally starts these)
-ros2 run skyscan_mission qr_detector
+ros2 run skyscan_mission marker_detector
 ros2 run skyscan_mission zone_detector
 # T4: the mission. ARMS AND TAKES OFF IMMEDIATELY, no start button
 ros2 run skyscan_mission demo_mission
@@ -197,7 +216,7 @@ bench_console/run_local.sh                     # terminal 2: the agent in the ba
 |---|---|
 | **Header** | link status, **ABORT** (phase tests: LAND), theme |
 | **Flight controller / Pose** | armed, mode, EKF ok, height above ground; position and a 60 s altitude trace. Dots: green = fresh, amber = slow, red = stale |
-| **Camera, QR & zones** | camera rate, last QR decoded and where it is on the map, last red/green/blue blobs. Hold a printed QR or a red sheet under the drone to check the detectors |
+| **Camera, markers & zones** | camera rate, last ArUco patterns read (with pixels per cell: under ~3 is too small to trust) and where they are on the map, the pattern a phase read, last red/blue blobs. Hold a printed marker or a red sheet under the drone to check the detectors |
 | **Range sensors** | one bar per `/skyscan/range/*`. Walk a board towards each sensor and watch it shorten. This is what the corridor flight relies on |
 | **Phase test** | pick the phase and options, **Launch**, then **Start** if it is waiting. **Stop process** = Ctrl-C |
 | **Parameters** | the phase's numbers for this target. Edits apply to this launch only and are saved in the result |
@@ -213,7 +232,7 @@ bench_console/run_local.sh                     # terminal 2: the agent in the ba
 | **Take-off** | `pilot`: you take off in LOITER and flip to GUIDED to start. `auto`: the Jetson arms and takes off. `config default` = `phases.yaml → safety.<target>.takeoff` (pilot on the drone) |
 | **Autostart** | `false`: the runner waits until you press **Start** (it pulses). `true`: starts straight away |
 | **Backend** | `bridge (skyscan_mavlink)`: the one we use. `mavros` only with a real MAVROS install |
-| **QR detector** | `auto` starts it for the QR phases; `start it` / `already running` to force |
+| **Marker detector** | `auto` starts `marker_detector` for the marker phases (p3 / p4); `start it` / `already running` to force |
 
 ### A typical field session
 

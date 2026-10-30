@@ -155,15 +155,15 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
       <div class="muted" style="font-size:12px">z, last 60 s</div>
     </section>
     <section class="card">
-      <h2><span class="dot" id="camDot"></span>Camera, QR &amp; zones<span class="age" id="camAge">–</span></h2>
+      <h2><span class="dot" id="camDot"></span>Camera, markers &amp; zones<span class="age" id="camAge">–</span></h2>
       <dl class="kv">
         <dt>camera_info rate</dt><dd id="camFps">–</dd>
-        <dt>last QR</dt><dd id="qrData">–</dd>
-        <dt>QR world (x, y)</dt><dd id="qrWorld">–</dd>
-        <dt>QR seen</dt><dd id="qrAge">–</dd>
+        <dt>last markers</dt><dd id="mkData">–</dd>
+        <dt>marker world (x, y)</dt><dd id="mkWorld">–</dd>
+        <dt>marker seen</dt><dd id="mkAge">–</dd>
         <dt>colour zones</dt><dd id="zoneData">–</dd>
-        <dt>phase QR text</dt><dd id="phaseQr" style="font-weight:600">–</dd>
-        <dt>phase QR sent</dt><dd id="phaseQrAge">–</dd>
+        <dt>phase marker</dt><dd id="phaseMk" style="font-weight:600">–</dd>
+        <dt>phase marker sent</dt><dd id="phaseMkAge">–</dd>
         <dt>zones seen</dt><dd id="zoneAge">–</dd>
       </dl>
     </section>
@@ -188,8 +188,8 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
         <select id="autostart"><option value="">config default</option><option value="false">false (press Start)</option><option value="true">true</option></select>
         <label for="backend">Backend</label>
         <select id="backend"><option value="sim">bridge (skyscan_mavlink)</option><option value="mavros">mavros</option></select>
-        <label for="withQr">QR detector</label>
-        <select id="withQr"><option value="auto">auto (p3/p4)</option><option value="true">start it</option><option value="false">already running</option></select>
+        <label for="withDet">Marker detector</label>
+        <select id="withDet"><option value="auto">auto (p3/p4)</option><option value="true">start it</option><option value="false">already running</option></select>
         <label></label>
         <div class="row">
           <label><input type="checkbox" id="record"> record bag</label>
@@ -322,8 +322,8 @@ const HINTS = {
   p0_preflight: "Props off, every power-up. Checks pose, FC state, EKF, camera and range topics, then moves the gimbal down and forward: confirm by eye.",
   p1_hover: "Flies. Pilot mode first (pilot takes off in LOITER, climbs > 1 m, switches to GUIDED), then takeoff:=auto once it passes.",
   p2_box: "Flies a square with the carrot. Pass gate: cross-track ≤ max_xtrack.",
-  p3_qr_read: "Bench first: tick “bench (fly: false)” and hold the camera 2–4 m above a printed QR for the whole window.",
-  p4_qr_locate: "Needs camera calibration + camera pose node. Set qr_offset to the taped QR position.",
+  p3_marker_read: "Bench first: tick “bench (fly: false)” and hold the camera 2–4 m above a printed ArUco marker for the whole window. Set expect_key to check accuracy.",
+  p4_marker_locate: "Needs camera calibration + camera pose node. Set marker_offset to the taped marker position.",
   p5_obstacle_stop: "Before flying: walk the drone at a wall by hand and watch the range bars on the left.",
   p6_winch: "Bench first: tick “bench (fly: false)”, drone on a stand, props off. Lowers, detects touchdown, releases, reels in.",
   p7_corridor: "Build a mock corridor with poles + tape; give the corridor inline in phases.yaml (overrides.drone).",
@@ -354,13 +354,13 @@ function connect() {
   es.addEventListener("rosout", (e) => onRosout(JSON.parse(e.data)));
   es.addEventListener("ack", (e) => onAck(JSON.parse(e.data)));
   es.addEventListener("result", (e) => onResult(JSON.parse(e.data)));
-  es.addEventListener("qr_text", (e) => onQrText(JSON.parse(e.data)));
+  es.addEventListener("phase_marker", (e) => onPhaseMarker(JSON.parse(e.data)));
   es.addEventListener("proc", (e) => onProc(JSON.parse(e.data)));
 }
-function onQrText(d) {
-  $("phaseQr").textContent = d.text;
-  $("phaseQrAge").textContent = new Date(d.t * 1000).toLocaleTimeString();
-  toast(`QR read by the drone: ${d.text}`, "ok");
+function onPhaseMarker(d) {
+  $("phaseMk").textContent = d.text;
+  $("phaseMkAge").textContent = new Date(d.t * 1000).toLocaleTimeString();
+  toast(`Marker read by the drone: ${d.text}`, "ok");
 }
 function setLink(cls, text) { $("linkDot").className = "dot " + cls; $("linkText").textContent = text; }
 setInterval(() => {
@@ -417,11 +417,11 @@ function onTelemetry(t) {
 
   ageDot("camDot", t.cam_age); $("camAge").textContent = ageText(t.cam_age);
   $("camFps").textContent = fmt(t.cam_fps, 1) + " Hz";
-  if (t.qr && t.qr.length) {
-    $("qrData").textContent = t.qr.map((d) => d.data).join(" | ");
-    const w = t.qr[0].world; $("qrWorld").textContent = w ? `${fmt(w[0])}, ${fmt(w[1])} m` : "no pose";
+  if (t.markers && t.markers.length) {
+    $("mkData").textContent = t.markers.map((d) => `${d.key} (${fmt(d.px_per_cell, 0)} px/cell)`).join(" | ");
+    const w = t.markers[0].world; $("mkWorld").textContent = w ? `${fmt(w[0])}, ${fmt(w[1])} m` : "no pose";
   }
-  $("qrAge").textContent = t.qr_age === null ? "never" : ageText(t.qr_age) + " ago";
+  $("mkAge").textContent = t.markers_age === null ? "never" : ageText(t.markers_age) + " ago";
   if (t.zones && t.zones.length) {
     $("zoneData").textContent = t.zones.map((d) => `${d.color} ${fmt(d.area_m2, 1)} m² @ ${fmt(d.center[0])}, ${fmt(d.center[1])}`).join(" | ");
   }
@@ -667,7 +667,7 @@ $("launch").onclick = async () => {
       !confirm(`${ph} FLIES on the real drone.\n\nProps on, area clear, pilot on the sticks with LOITER on the mode switch?`)) return;
   await cmd("phase_launch", {
     phase: ph, target: tgt, takeoff: $("takeoff").value, autostart: $("autostart").value, backend: $("backend").value,
-    with_qr: $("withQr").value, record: $("record").checked, params: editedParams(),
+    with_detector: $("withDet").value, record: $("record").checked, params: editedParams(),
   });
 };
 $("start").onclick = () => cmd("phase_start");

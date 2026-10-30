@@ -32,9 +32,9 @@ header. The address is remembered, and `?host=<ip>:8765` works too.
 |---|---|
 | Header | Link status, **ABORT** (`/skyscan/phase/abort` → LAND), light/dark toggle |
 | Flight controller, Pose | `/skyscan/fc/state` (armed, mode, EKF, AGL), `/mavros/local_position/pose` + a 60 s altitude trace. The dots go green / amber / red with message age |
-| Camera, QR & zones | `camera_info` rate, last `/skyscan/perception/qr` decode and its map position, last `/skyscan/perception/zones` red / green / blue blobs (area, map centre) |
+| Camera, markers & zones | `camera_info` rate, last `/skyscan/perception/markers` patterns (`4X4_50:23`, with pixels per cell: under ~3 is too small to trust) and their map position, the pattern a phase read (`/skyscan/phase/marker`, also as a pop-up), last `/skyscan/perception/zones` red / blue blobs (area, map centre) |
 | Range sensors | Every `/skyscan/range/*` topic, discovered automatically, as a bar. Use it for the p5 "walk the drone at a wall" check |
-| Phase test | Pick a phase from `phases.yaml`, choose target / take-off / autostart / backend / QR detector / bag, then **Launch**. **Start** calls `/skyscan/phase/start` and pulses when the runner is waiting for it. **Stop process** sends SIGINT. `[ok]` / `[FAILED]` checks and the final PASS / FAIL / ABORT appear live |
+| Phase test | Pick a phase from `phases.yaml`, choose target / take-off / autostart / backend / marker detector / bag, then **Launch**. **Start** calls `/skyscan/phase/start` and pulses when the runner is waiting for it. **Stop process** sends SIGINT. `[ok]` / `[FAILED]` checks and the final PASS / FAIL / ABORT appear live |
 | Parameters | The phase's merged parameters for the target, editable. Edited values go into a copy of phases.yaml (`log_dir/.bench_*.yaml`) as `overrides.<target>.<phase>`. They also end up in the result JSON. The **bench (fly: false)** box sets `fly` for p3 / p6 |
 | Gimbal, Winch | `/skyscan/gimbal/cmd` pitch/yaw with presets, `/skyscan/winch/cmd_length`, `/skyscan/winch/release` (asks first), `/skyscan/winch/state` |
 | Bag recording | A free-standing `ros2 bag record` of the same topics `phase.launch.py record:=true` records |

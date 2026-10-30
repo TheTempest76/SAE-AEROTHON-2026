@@ -42,29 +42,30 @@ phases:
     speed: 1.0                 # m/s carrot speed (as in the corridor)
     max_xtrack: 0.4            # m, max distance from each straight leg
 
-  p3_qr_read:                  # "understanding": can we decode it at all?
-    fly: true                  # false = bench: hold the camera over a printed QR by hand
-    qr_offset: [3.2, 0.0]      # where the test QR is
-    alt: 3.0
+  p3_marker_read:              # "understanding": is the ArUco marker read, and read right?
+    fly: true                  # false = bench: hold the camera over a printed marker by hand
+    marker_offset: [3.2, 0.0]  # where the test marker is
+    alt: 3.0                   # raise it towards the search height (6 m) once it passes low
     window: 10.0               # s of frames to score
-    min_rate: 0.5              # decoded frames / camera frames
-    expect_data: ""            # e.g. "SKYSCAN TARGET:T4"; empty = any content
+    min_rate: 0.5              # frames with the marker read / camera frames
+    expect_key: ""             # e.g. "4X4_50:23"; empty = any pattern (then no accuracy check)
+    max_wrong_rate: 0.0        # reads giving another pattern / all reads
 
-  p3b_qr_fetch:                # hover, fly straight ahead to a QR, read it, send the text, come back
+  p3b_marker_fetch:            # hover, fly straight ahead to a marker, read it, send its pattern, come back
     alt: 3.0                   # m above take-off
     hover: 3.0                 # s of hover before setting off
     heading: 0.0               # deg, direction to fly relative to the take-off heading (0 = straight ahead)
     speed: 1.0                 # m/s out and back
-    max_distance: 8.0          # m: give up and come back if nothing was decoded by then (keep < max_radius)
-    camera_pitch: -60.0        # deg (gimbal only; a fixed GoPro ignores it): tilted so the QR is seen ahead
-    confirm: 2.0               # s of hovering at the QR to confirm the text
-    expect_data: ""            # only accept this text; empty = any QR
+    max_distance: 8.0          # m: give up and come back if nothing was read by then (keep < max_radius)
+    camera_pitch: -60.0        # deg (gimbal only; a fixed GoPro ignores it): tilted so the marker is seen ahead
+    confirm: 2.0               # s of hovering at the marker to confirm its pattern
+    expect_key: ""             # only accept this pattern ("4X4_50:23"); empty = any marker
 
-  p4_qr_locate:                # "locating": where is it in the map frame?
-    qr_offset: [3.2, 0.0]      # MEASURED position of the QR centre (tape measure)
-    expect_data: ""
+  p4_marker_locate:            # "locating": where is it in the map frame?
+    marker_offset: [3.2, 0.0]  # MEASURED position of the marker centre (tape measure)
+    expect_key: ""
     window: 3.0
-    viewpoints:                # [dx, dy, alt] relative to the QR
+    viewpoints:                # [dx, dy, alt] relative to the marker
       - [0.0, 0.0, 3.0]
       - [0.0, 0.0, 5.0]
       - [1.0, 0.0, 4.0]
@@ -100,9 +101,9 @@ phases:
 
 overrides:
   sim:
-    p3_qr_read: {expect_data: "SKYSCAN TARGET:T4"}
-    p4_qr_locate: {expect_data: "SKYSCAN TARGET:T4"}
-    p3b_qr_fetch: {max_distance: 6.0, camera_pitch: -90.0}  # sim: Target A QR, 3.2 m ahead; look down so it must fly there
+    p3_marker_read: {expect_key: "4X4_50:23"}
+    p4_marker_locate: {expect_key: "4X4_50:23"}
+    p3b_marker_fetch: {max_distance: 6.0, camera_pitch: -90.0}  # sim: Target A marker, 3.2 m ahead; look down so it must fly there
   drone:
     p2_box: {side: 3.0}
     p5_obstacle_stop: {start: [0.0, 0.0]}  # put a board 5 m in front of the drone

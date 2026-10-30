@@ -3,10 +3,18 @@ backend: sim                   # sim | mavros
 
 takeoff_alt: 2.0
 scan:
-  target_A: [3.2, 0.0]         # where the "which target?" QR is
+  target_A: [3.2, 0.0]         # where the Target A ArUco marker is (same frame as delivery_zone)
   alt: 3.0
+  radius: 3.0                  # m: only markers seen this close to target_A count as Target A
   timeout: 15.0
-  fallback_target: T4          # used if Target A cannot be read
+  fallback_key: "4X4_50:23"    # pattern to search for if Target A cannot be read reliably
+
+# ArUco matching. A marker's pattern is its key "<dictionary>:<id>" (marker_detector decodes it; the
+# dictionary, error correction and minimum size are marker_detector parameters, see tools/aruco_bench).
+markers:
+  confirm: 3                   # sightings at one place before it counts as a marker
+  radius: 1.5                  # m: sightings this close together are the same place
+  min_agreement: 0.8           # share of the sightings at a place (and of Target A reads) that must agree
 
 corridor_alt: 1.2              # under the arch board (1.98 m clear), beside the 1.83 m obstacle boards
 corridor_margin: 1.5           # m before / after each corridor end
@@ -31,18 +39,6 @@ range_sensors:
   - {topic: /skyscan/range/us_left, pos: [0.0, 0.125], dir: [0, 1]}
   - {topic: /skyscan/range/us_right, pos: [0.0, -0.125], dir: [0, -1]}
 
-entry_corridor:                # found after Target A by the green cloth across its entrance
-  name: corridor_forward       # for the logs
-  length: 6.7056               # 22 ft (rules); the obstacles are mapped in flight
-  expected: [8.8, 2.5]         # rough entrance, same frame as delivery_zone
-  approach_heading: 0.0        # deg, rough direction into the corridor (map frame)
-  alt: 5.0                     # m to look from (above the 2.44 m walls)
-  width: 3.505                 # 11.5 ft; a green blob is the cloth if its long side is 0.6..1.5 x this
-  cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the entrance
-  standoff: 3.0                # m before the entrance to look at the cloth from
-  sweep: [2.0, -2.0, 4.0, -4.0]  # m sideways to try if the cloth is not in view
-  refine_time: 2.0             # s of hovering to average the cloth pose
-
 # Geofence of the delivery zone: its four corners, in any order. The search never leaves it.
 delivery_zone:
   frame: local                 # local: [x, y] m in the map frame | gps: [lat, lon] deg
@@ -53,18 +49,17 @@ delivery_zone:
     - [55.5, 15.0]
     - [15.5, 15.0]
 
-search:                        # lawn-mower from the zone corner nearest the corridor exit
-  alt: 6.0                     # 6 m: ~11 m wide camera footprint, QR ~170 px wide
+search:                        # lawn-mower from the zone corner nearest the drone
+  alt: 6.0                     # 6 m: ~11 m wide camera footprint, a 1 m marker ~110 px wide (~18 px per cell, 4X4)
   camera_pitch: -75.0          # deg; tilted forward so a red zone is seen before the drone reaches it
   lane_spacing: 8.0            # m, upper bound; with camera_info the spacing comes from the readable strip
-  readable_fraction: 0.5       # middle part of the image width where a QR is reliably read at speed
-                               # (measure it on the real GoPro: hover/pass over a printed QR)
+  readable_fraction: 0.5       # middle part of the image width where a marker is reliably read at speed
+                               # (measure it on the real GoPro: hover/pass over a printed marker)
   lane_overlap: 0.2            # lanes = readable strip x (1 - overlap) apart
   margin: 4.0                  # m inside the geofence, upper bound (capped at half the readable strip)
   speed: 4.0                   # m/s cruise (ArduPilot WPNAV_SPEED caps it: 400 cm/s in SITL)
-  qr_slow_speed: 1.0           # m/s while an unread QR is near the image centre
-  qr_centre: 0.5               # centre window, fraction of the image width / height
-  qr_slow_hold: 1.0            # s to stay slow after the QR leaves the window
+  marker_slow_speed: 1.5       # m/s while a marker in view is not decided yet (more sightings needed)
+  marker_slow_hold: 1.0        # s to stay slow after that
   max_lead: 4.0                # m the carrot may run ahead of the drone (ArduPilot plans to stop at it:
                                # needs >= speed^2 / (2 * WPNAV_ACCEL) = 3.2 m at 4 m/s)
   timeout: 400.0
@@ -82,6 +77,13 @@ exit_corridor:                 # found after the drop by its blue entrance cloth
   length: 6.7056               # 22 ft (rules); the obstacles are mapped in flight
   expected: [15.5, -2.5]       # rough field-side mouth, same frame as delivery_zone
   approach_heading: 180.0      # deg, into the corridor from the field (used if the cloth is not found)
+  banner:                      # blue banner hung across the mouth, top at the wall top: looked at while entering
+    enabled: true              # needs a camera that can look level (sim gimbal); a fixed down camera never sees it
+    look_dist: 4.0             # m in front of the mouth, at corridor_alt, to look from (whole banner in view)
+    camera_pitch: 0.0          # deg, level
+    look_time: 2.0             # s of looking
+    width: 3.505               # m, banner width across the corridor (= corridor width)
+    min_sightings: 5           # fewer -> keep the cloth's mouth estimate
   width: 3.505                 # 11.5 ft; a blue blob is the cloth if its long side is 0.6..1.5 x this
   cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the mouth
   standoff: 3.0                # m into the field from the mouth to look at the cloth from
@@ -101,7 +103,7 @@ no_fly:
 
 delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
-  refine_time: 2.0             # s of hovering to average the QR position
+  refine_time: 2.0             # s of hovering to average the marker position (and re-check its pattern)
   refine_pitch: null           # deg camera pitch while locating the code; null = search.camera_pitch.
                                # The drone hovers where the code is at the image centre for that pitch
   line_length: 5.6             # m of line to pay out (more than enough to touch down)

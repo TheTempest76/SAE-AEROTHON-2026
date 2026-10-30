@@ -22,7 +22,7 @@ setup(
     license="MIT",
     entry_points={
         "console_scripts": [
-            "qr_detector = skyscan_mission.qr_detector:main",
+            "marker_detector = skyscan_mission.marker_detector:main",
             "zone_detector = skyscan_mission.zone_detector:main",
             "uvc_camera = skyscan_mission.uvc_camera:main",
             "camera_pose = skyscan_mission.camera_pose:main",

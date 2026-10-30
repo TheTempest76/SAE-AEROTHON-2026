@@ -6,7 +6,7 @@
     ros2 launch skyscan_phases phase.launch.py phase:=p1_hover target:=drone record:=true
 
 Arguments: phase, target (sim | drone), takeoff (auto | pilot), autostart (true | false),
-with_qr (auto = only for the QR phases; false if the bring-up already runs qr_detector),
+with_detector (auto = only for the marker phases p3 / p4; false if marker_detector already runs),
 record (ros2 bag of everything except raw images, into log_dir), config, log_dir, backend.
 The launch shuts down when the test finishes.
 """
@@ -36,9 +36,9 @@ def _setup(context):
         params["autostart"] = lc("autostart") == "true"
     actions = [Node(package="skyscan_phases", executable="phase", output="screen", emulate_tty=True,
                     parameters=[params], on_exit=Shutdown())]
-    with_qr = lc("with_qr")
-    if with_qr == "true" or (with_qr == "auto" and phase.startswith(("p3", "p4"))):
-        actions.append(Node(package="skyscan_mission", executable="qr_detector", output="screen",
+    with_det = lc("with_detector")
+    if with_det == "true" or (with_det == "auto" and phase.startswith(("p3", "p4"))):
+        actions.append(Node(package="skyscan_mission", executable="marker_detector", output="screen",
                             parameters=[{"use_sim_time": sim_time}]))
     if lc("record") == "true":
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -49,6 +49,6 @@ def _setup(context):
 
 def generate_launch_description():
     args = [DeclareLaunchArgument(n, default_value=v) for n, v in (
-        ("phase", "p0_preflight"), ("target", "sim"), ("takeoff", ""), ("autostart", ""), ("with_qr", "auto"),
+        ("phase", "p0_preflight"), ("target", "sim"), ("takeoff", ""), ("autostart", ""), ("with_detector", "auto"),
         ("record", "false"), ("config", ""), ("log_dir", "~/skyscan_test_logs"), ("backend", "sim"))]
     return LaunchDescription(args + [OpaqueFunction(function=_setup)])

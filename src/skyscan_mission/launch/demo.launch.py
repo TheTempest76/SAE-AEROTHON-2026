@@ -1,4 +1,4 @@
-"""Simulator + QR / colour-zone detectors + demo mission, all in one.
+"""Simulator + ArUco marker / colour-zone detectors + demo mission, all in one.
 
     ros2 launch skyscan_mission demo.launch.py
     ros2 launch skyscan_mission demo.launch.py headless:=true show_camera:=true
@@ -32,11 +32,11 @@ def generate_launch_description():
     sitl = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(f"{sim_share}/launch/sitl.launch.py"),
         launch_arguments=common.items(), condition=IfCondition(is_sitl))
-    qr = Node(package="skyscan_mission", executable="qr_detector", output="screen",
+    markers = Node(package="skyscan_mission", executable="marker_detector", output="screen",
               parameters=[{"use_sim_time": True, "show": LaunchConfiguration("show_camera")}])
     zones = Node(package="skyscan_mission", executable="zone_detector", output="screen",
                  parameters=[{"use_sim_time": True, "show": LaunchConfiguration("show_camera")}])
     mission = Node(package="skyscan_mission", executable="demo_mission", output="screen", emulate_tty=True,
                    parameters=[{"use_sim_time": True, "mission_config": LaunchConfiguration("mission_config")}])
     # give the sim a moment to build the world before the mission starts
-    return LaunchDescription(decl + [sim, sitl, qr, zones, TimerAction(period=3.0, actions=[mission])])
+    return LaunchDescription(decl + [sim, sitl, markers, zones, TimerAction(period=3.0, actions=[mission])])

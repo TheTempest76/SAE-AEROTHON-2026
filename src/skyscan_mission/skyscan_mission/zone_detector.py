@@ -1,13 +1,17 @@
-"""Coloured ground-patch detection + ground projection (red no-fly zones, green / blue corridor cloths).
+"""Coloured ground-patch detection + ground projection (red no-fly zones, the blue exit-corridor cloth).
 
 Subscribes  /skyscan/camera/image_raw, /skyscan/camera/camera_info, /skyscan/camera/pose
 Publishes   /skyscan/perception/zones   std_msgs/String JSON list of
-            {"color": "red" | "blue" | "green", "world": [[x, y], ...] outline on the ground, "center": [x, y],
+            {"color": "red" | "blue", "world": [[x, y], ...] outline on the ground, "center": [x, y],
              "area_m2": float, "edge": bool (touches the image border, so probably cut off), "t": float}
+            A blob above the horizon (e.g. the blue banner over the exit corridor, seen level) cannot be
+            put on the ground; it comes as {"color", "world": null, "center": null, "area_px",
+            "az_deg": [min, max], "el_deg": [min, max] (map-frame directions of its outline from the
+            camera), "cam": [x, y, z], "edge", "t"}.
 
 Each colour is an HSV threshold (OpenCV ranges: H 0..180, S, V 0..255), cleaned with a morphological
-opening so QR modules and small specks vanish. Outlines are projected to the ground plane like the
-QR centres in qr_detector, using the camera pose at the image timestamp. Tune the thresholds on real
+opening so marker cells and small specks vanish. Outlines are projected to the ground plane like the
+marker centres in marker_detector, using the camera pose at the image timestamp. Tune the thresholds on real
 footage of the cloth and the red zone: sunlight and the GoPro's colour profile shift them.
 """
 import json
@@ -23,13 +27,12 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
-from .qr_detector import quat_to_R
+from .marker_detector import quat_to_R
 
 # name -> list of (lo, hi) HSV ranges (red wraps around H = 0)
 COLORS = {
     "red": [((0, 120, 70), (6, 255, 255)), ((172, 120, 70), (180, 255, 255))],
     "blue": [((100, 120, 60), (130, 255, 255))],
-    "green": [((55, 150, 60), (85, 255, 255))],   # entrance cloth; the grass-green field (H ~46, S ~140) stays out
 }
 
 
@@ -44,7 +47,8 @@ class ZoneDetector(Node):
         self.declare_parameter("cv_threads", 1)
         cv2.setNumThreads(self.get_parameter("cv_threads").value)
         self.declare_parameter("min_area_m2", 0.4)   # smaller blobs are ignored
-        self.declare_parameter("open_px", 9)         # opening kernel: removes QR modules / specks
+        self.declare_parameter("min_area_px", 400)   # same, for blobs above the horizon
+        self.declare_parameter("open_px", 9)         # opening kernel: removes marker cells / specks
         self.declare_parameter("colors_json", "")    # override COLORS, same structure, as JSON
         cj = self.get_parameter("colors_json").value
         self.colors = json.loads(cj) if cj else COLORS
@@ -70,15 +74,35 @@ class ZoneDetector(Node):
             self._latest = (img, pose)
             self._cv.notify()
 
-    def project(self, uv, pose):
-        """Pixels (N x 2) -> ground points (N x 2); None if any ray misses the ground."""
+    def rays(self, uv, pose):
+        """Camera position and map-frame rays through pixels (N x 2)."""
         p, q = pose.pose.position, pose.pose.orientation
         pos, R = np.array([p.x, p.y, p.z]), quat_to_R(q.w, q.x, q.y, q.z)
-        rays = (R @ (np.linalg.inv(self.K) @ np.c_[uv, np.ones(len(uv))].T)).T
+        return pos, (R @ (np.linalg.inv(self.K) @ np.c_[uv, np.ones(len(uv))].T)).T
+
+    def project(self, uv, pose):
+        """Pixels (N x 2) -> ground points (N x 2); None if any ray misses the ground."""
+        pos, rays = self.rays(uv, pose)
         if np.any(rays[:, 2] >= -1e-6):
             return None
         s = (self.get_parameter("ground_z").value - pos[2]) / rays[:, 2]
         return (pos + s[:, None] * rays)[:, :2]
+
+    def _above_horizon(self, name, c, pose, edge, t):
+        """A blob whose outline is entirely above the horizon, as directions from the camera; else None."""
+        if cv2.contourArea(c.astype(np.float32)) < self.get_parameter("min_area_px").value:
+            return None
+        pos, rays = self.rays(c.astype(float), pose)
+        if np.any(rays[:, 2] <= 0.0):
+            return None
+        az = np.arctan2(rays[:, 1], rays[:, 0])
+        mid = np.angle(np.exp(1j * az).mean())                    # circular mean: works across +-180 deg
+        az = np.angle(np.exp(1j * (az - mid))) + mid               # unwrap around the blob
+        el = np.arctan2(rays[:, 2], np.hypot(rays[:, 0], rays[:, 1]))
+        return {"color": name, "world": None, "center": None, "area_px": float(cv2.contourArea(c.astype(np.float32))),
+                "az_deg": np.degrees([az.min(), az.max()]).round(3).tolist(),
+                "el_deg": np.degrees([el.min(), el.max()]).round(3).tolist(),
+                "cam": pos.round(3).tolist(), "edge": bool(edge), "t": t}
 
     def _worker(self):
         while rclpy.ok():
@@ -106,14 +130,18 @@ class ZoneDetector(Node):
                 c = cv2.approxPolyDP(c, 2.0, True).reshape(-1, 2)
                 if len(c) < 3:
                     continue
+                x, y, bw, bh = cv2.boundingRect(c)
+                edge = x <= 1 or y <= 1 or x + bw >= m.width - 1 or y + bh >= m.height - 1
                 w = self.project(c.astype(float), pose)
                 if w is None:
+                    sky = self._above_horizon(name, c, pose, edge, t)
+                    if sky:
+                        out.append(sky)
+                        vis_cnts.append((name, c))
                     continue
                 area = float(cv2.contourArea(w.astype(np.float32)))
                 if area < min_area:
                     continue
-                x, y, bw, bh = cv2.boundingRect(c)
-                edge = x <= 1 or y <= 1 or x + bw >= m.width - 1 or y + bh >= m.height - 1
                 out.append({"color": name, "world": w.round(3).tolist(), "center": w.mean(axis=0).round(3).tolist(),
                             "area_m2": round(area, 2), "edge": bool(edge), "t": t})
                 vis_cnts.append((name, c))

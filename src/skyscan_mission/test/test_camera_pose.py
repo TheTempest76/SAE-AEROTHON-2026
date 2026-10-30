@@ -11,7 +11,7 @@ import rclpy
 from geometry_msgs.msg import PoseStamped
 
 from skyscan_mission.camera_pose import R_to_quat, mount_rotation
-from skyscan_mission.qr_detector import QrDetector, quat_to_R
+from skyscan_mission.marker_detector import MarkerDetector, quat_to_R
 
 K = np.array([[1000.0, 0, 960], [0, 1000.0, 540], [0, 0, 1]])
 
@@ -37,7 +37,7 @@ def cam_pose(drone_pos, R_mb, top_yaw=0.0, offset=(0.0, 0.0, -0.05)):
 @pytest.fixture(scope="module")
 def det():
     rclpy.init()
-    d = QrDetector()
+    d = MarkerDetector()
     yield d
     d.destroy_node()
     rclpy.shutdown()

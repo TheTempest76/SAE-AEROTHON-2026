@@ -16,7 +16,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "skyscan_mission"))
-from skyscan_mission.qr_detector import quat_to_R  # noqa: E402
+from skyscan_mission.marker_detector import quat_to_R  # noqa: E402
 
 rows = [json.loads(line) for line in open(sys.argv[1])]
 arena = yaml.safe_load(open(sys.argv[2]))
@@ -55,7 +55,7 @@ img = cv2.resize(img, None, fx=4, fy=4, interpolation=cv2.INTER_NEAREST)
 pts = np.array([[(rw["p"][0] - x0) / res * 4, (H - (rw["p"][1] - y0) / res) * 4] for rw in rows if rw["p"][2] > 3.5], np.int32)
 cv2.polylines(img, [pts.reshape(-1, 1, 2)], False, (255, 255, 255), 2)
 for o in arena["objects"]:
-    if o["type"] == "qr" and o["name"].startswith("T"):
+    if o["type"] in ("qr", "aruco") and o["name"].startswith("T"):
         q = (int((o["center"][0] - x0) / res * 4), int((H - (o["center"][1] - y0) / res) * 4))
         cv2.circle(img, q, 10, (0, 220, 255), -1); cv2.putText(img, o["name"], (q[0] + 12, q[1] + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 cv2.putText(img, "green = seen   dark = MISSED   red = red zone   white = path (north up)", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)

@@ -72,29 +72,34 @@ def p2_box(r, p):
     r.expect("max_xtrack_m", worst <= p["max_xtrack"], round(worst, 3))
 
 
-def p3_qr_read(r, p):
-    """QR 'understanding': fraction of camera frames in which the QR is decoded (fly: false = bench)."""
+def p3_marker_read(r, p):
+    """ArUco 'understanding': fraction of camera frames in which the marker is read, and how many reads
+    give a wrong pattern (fly: false = bench)."""
     r.v.gimbal(-90.0)
     if r.flies:
         r.takeoff(p["alt"])
-        r.goto(*p["qr_offset"], p["alt"], settle=2.0, speed_tol=0.2)
+        r.goto(*p["marker_offset"], p["alt"], settle=2.0, speed_tol=0.2)
     else:
-        r.note("bench: hold the camera 2-4 m above the printed QR for the whole window")
+        r.note("bench: hold the camera 2-4 m above the printed marker for the whole window")
         r.sleep(3.0)
     f0, t0 = r.cam_frames, time.monotonic()
     r.sleep(p["window"])
     frames = r.cam_frames - f0
-    dets = r.qr_since(t0)
-    want = p.get("expect_data")
-    good = {d["t"] for d in dets if not want or d["data"] == want}  # one image stamp per decoded frame
+    dets = r.markers_since(t0)
+    want = p.get("expect_key")
+    good = {d["t"] for d in dets if not want or d["key"] == want}  # one image stamp per frame read
     rate = len(good) / frames if frames else 0.0
-    r.metric("contents", sorted({d["data"] for d in dets}))
+    r.metric("patterns", sorted({d["key"] for d in dets}))
     r.expect("camera_frames", frames > 0, frames)
-    r.expect("decode_rate", rate >= p["min_rate"], round(rate, 3))
+    r.expect("read_rate", rate >= p["min_rate"], round(rate, 3))
+    if want:  # accuracy: reads that gave another pattern
+        wrong = sum(d["key"] != want for d in dets) / len(dets) if dets else 0.0
+        r.expect("wrong_read_rate", wrong <= p["max_wrong_rate"], round(wrong, 3))
 
 
-def p3b_qr_fetch(r, p):
-    """Hover, fly straight ahead until a QR is decoded, confirm it, send the text to the laptop, come back."""
+def p3b_marker_fetch(r, p):
+    """Hover, fly straight ahead until an ArUco marker is read, confirm its pattern, send it to the laptop,
+    come back."""
     r.v.gimbal(p["camera_pitch"])
     r.takeoff(p["alt"])
     r.goto(0.0, 0.0, p["alt"], settle=1.0, speed_tol=0.3)
@@ -102,13 +107,13 @@ def p3b_qr_fetch(r, p):
     yaw = r.heading(p["heading"])
     fwd = np.array([math.cos(yaw), math.sin(yaw)])
     start = r.v.pos.copy()
-    want = p.get("expect_data") or None
+    want = p.get("expect_key") or None
     t0 = time.monotonic()
-    # carrot along the heading at `speed`; stop as soon as a code is decoded
+    # carrot along the heading at `speed`; stop as soon as a marker is read
     text, k, t_prev = None, 0.0, time.monotonic()
     while k < p["max_distance"]:
         r.check()
-        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        reads = [d["key"] for d in r.markers_since(t0) if not want or d["key"] == want]
         if reads:
             text = reads[0]
             break
@@ -121,27 +126,27 @@ def p3b_qr_fetch(r, p):
     r.v.set_position(r.v.pos, yaw)  # stop here
     if text is None:  # reached max_distance: hover a moment in case it was just coming into view
         r.sleep(2.0)
-        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        reads = [d["key"] for d in r.markers_since(t0) if not want or d["key"] == want]
         text = reads[0] if reads else None
     if text is not None:
-        # hold and keep reading for `confirm` s; report the text read most often
+        # hold and keep reading for `confirm` s; report the pattern read most often
         r.sleep(p["confirm"])
-        reads = [d["data"] for d in r.qr_since(t0) if not want or d["data"] == want]
+        reads = [d["key"] for d in r.markers_since(t0) if not want or d["key"] == want]
         text = max(set(reads), key=reads.count)
         r.send_text(text)
-        r.metric("decoded_text", text)
+        r.metric("pattern", text)
         r.metric("reads", len(reads))
     r.metric("found_after_m", round(travelled, 2))
-    r.expect("qr_decoded", text is not None, text)
+    r.expect("marker_read", text is not None, text)
     # come back to the start point, facing the way we flew out (the runner then lands / holds)
     r.goto(0.0, 0.0, p["alt"], heading=p["heading"], tol=0.3, speed=p["speed"])
 
 
-def p4_qr_locate(r, p):
-    """QR 'locating': map position from the detector vs the measured position, from several viewpoints."""
-    qx, qy = p["qr_offset"]
+def p4_marker_locate(r, p):
+    """ArUco 'locating': map position from the detector vs the measured position, from several viewpoints."""
+    qx, qy = p["marker_offset"]
     truth = r.at(qx, qy, 0.0)[:2]
-    want = p.get("expect_data")
+    want = p.get("expect_key")
     r.v.gimbal(-90.0)
     r.takeoff(p["viewpoints"][0][2])
     errs = []
@@ -149,7 +154,7 @@ def p4_qr_locate(r, p):
         r.goto(qx + dx, qy + dy, alt, settle=1.0, speed_tol=0.2)
         t0 = time.monotonic()
         r.sleep(p["window"])
-        pts = [d["world"] for d in r.qr_since(t0) if d["world"] and (not want or d["data"] == want)]
+        pts = [d["world"] for d in r.markers_since(t0) if d["world"] and (not want or d["key"] == want)]
         e = float(np.linalg.norm(np.median(pts, axis=0) - truth)) if pts else None
         r.metric(f"error_m_at_{dx:g}_{dy:g}_{alt:g}", None if e is None else round(e, 3))
         if e is not None:
@@ -237,9 +242,9 @@ PHASES = {
     "p0_preflight": (p0_preflight, False),
     "p1_hover": (p1_hover, True),
     "p2_box": (p2_box, True),
-    "p3_qr_read": (p3_qr_read, True),
-    "p3b_qr_fetch": (p3b_qr_fetch, True),
-    "p4_qr_locate": (p4_qr_locate, True),
+    "p3_marker_read": (p3_marker_read, True),
+    "p3b_marker_fetch": (p3b_marker_fetch, True),
+    "p4_marker_locate": (p4_marker_locate, True),
     "p5_obstacle_stop": (p5_obstacle_stop, True),
     "p6_winch": (p6_winch, True),
     "p7_corridor": (p7_corridor, True),

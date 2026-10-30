@@ -214,7 +214,7 @@ class SkyScanSim:
         p = self.data.xpos[self.payload_body][:2]
         best = None
         for mk in self.info["markers"]:
-            if mk["type"] != "qr":
+            if mk["type"] not in ("qr", "aruco"):
                 continue
             dist = float(np.linalg.norm(p - np.array(mk["center"])))
             if best is None or dist < best[1]:

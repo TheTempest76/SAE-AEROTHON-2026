@@ -4,14 +4,18 @@
 # Origin = centre of the take-off / landing zone, on the ground. The drone spawns here
 # so this is also the MAVROS/ArduPilot local (EKF origin) frame.
 #
-# Given by the organisers: corridors 22 ft long, 11.5 ft between walls, 8 ft walls, an arch board
-# 1.5 ft tall across the entrance; exit-corridor obstacles 3.5 x 6 ft standing boards (3 of them);
+# Given by the organisers: ArUco markers (Target A at the start, a different pattern on each
+# delivery marker, one of them the same as Target A); one corridor, the exit corridor: 22 ft long,
+# 11.5 ft between walls, 8 ft walls, an arch board 1.5 ft tall across its mouth; obstacles 3.5 x 6 ft standing boards (3 of them);
 # red zone 10 x 10 ft, #FF0000 with a 1-inch white border; 40 x 30 m field; 5 m payload height.
 # Everything else (positions, board placement) was scaled off the picture or assumed, and the
-# organisers say the layout can change, so EVERYTHING here is meant to be edited.
+# organisers say the layout can change, so EVERYTHING here is meant to be edited. The marker size and
+# dictionary are NOT known yet: 1.0 m, 4X4_50 assumed (see tools/aruco_bench to choose).
 #
 # Object types (see world_builder.py for every option):
 #   zone      flat coloured patch on the ground (visual only)            center, size, rgba, yaw
+#   aruco     ArUco marker on the ground (or raised); size = black       center, size, id, dictionary, elevation, yaw
+#             square edge, a white quiet zone is added around it
 #   qr        QR marker on the ground (or raised), texture generated     center, size, data, color, elevation, yaw
 #   box       solid box (collides)                                       center[x,y,z], size[x,y,z], rgba, yaw
 #   cylinder  solid vertical cylinder (collides)                         center[x,y,z], radius, height, rgba
@@ -27,8 +31,11 @@ ground:
   checker: 2.0               # m per checker square
 
 defaults:
-  qr_size: 1.5               # m, edge length of QR markers if not given per marker
-  qr_quiet_zone: 2           # white modules around the code
+  aruco_size: 1.0            # m, black-square edge of ArUco markers if not given per marker (ASSUMED)
+  aruco_dictionary: 4X4_50   # ASSUMED: replace with the organisers' dictionary
+  aruco_quiet_cells: 1       # white cells around the black square
+  qr_size: 1.5               # (qr type, unused now)
+  qr_quiet_zone: 2
 
 objects:
   # ---------------- start area ----------------
@@ -39,31 +46,16 @@ objects:
     rgba: [0.27, 0.53, 0.86, 1]
     label: H                 # draws a white "H"-style pad marker
 
-  - type: qr
-    name: target_A           # scanned after lift-off; tells the team which target to deliver to
+  - type: aruco
+    name: target_A           # read after lift-off; the delivery marker with the same pattern is the target
     center: [3.2, 0.0]
-    size: 1.0
-    color: [0.45, 0.15, 0.55]
-    data: "SKYSCAN TARGET:T4"
+    id: 23                   # = T4's pattern
 
-  # ---------------- corridors (22 ft long, 11.5 ft between walls, 8 ft walls, open top) ----------------
-  # Both end at the field edge (x = 15.5); the arch board hangs across the cloth-marked mouth with
-  # its top at the wall top, leaving 6.5 ft (1.98 m) clear below it.
-  - type: corridor
-    name: corridor_forward   # forward lap (west -> east), no coloured floor
-    start: [8.7944, 2.5]     # centre of the entrance
-    heading: 0               # deg, direction of travel along the corridor
-    length: 6.7056           # 22 ft
-    width: 3.505             # 11.5 ft
-    height: 2.4384           # 8 ft
-    # green cloth laid across the entrance (west mouth) only; the mission finds the corridor by it
-    entrance_marker: {end: start, depth: 1.0, rgba: [0.10, 0.65, 0.20, 1]}
-    arch: {end: start, height: 0.4572, thickness: 0.05, rgba: [0.0, 0.70, 0.25, 1]}   # 1.5 ft board
-    wall_rgba: [0.96, 0.96, 0.96, 1]      # solid white walls
-    wall_thickness: 0.05
-    roof: false
-    obstacles: []
-
+  # ---------------- exit corridor (22 ft long, 11.5 ft between walls, 8 ft walls, open top) ----------------
+  # Ends at the field edge (x = 15.5); a blue banner (arch board) hangs across its field-side mouth with
+  # its top at the wall top, leaving 6.5 ft (1.98 m) clear below it. The mission looks for it, level,
+  # while lining up to enter. (The forward corridor of the earlier
+  # plan was removed: the drone flies straight to the field.)
   - type: corridor
     name: corridor_return    # exit corridor (field -> start), static obstacles, no coloured floor
     start: [8.7944, -2.5]
@@ -74,7 +66,7 @@ objects:
     # blue cloth laid across the corridor at its field-side mouth only (end: start | end of
     # the corridor w.r.t. heading). The mission finds the exit corridor by looking for it.
     entrance_marker: {end: end, depth: 1.0, rgba: [0.08, 0.20, 0.85, 1]}
-    arch: {end: end, height: 0.4572, thickness: 0.05, rgba: [0.0, 0.70, 0.25, 1]}
+    arch: {end: end, height: 0.4572, thickness: 0.05, rgba: [0.08, 0.20, 0.85, 1]}   # blue banner, same blue as the cloth
     wall_rgba: [0.96, 0.96, 0.96, 1]
     wall_thickness: 0.05
     roof: false
@@ -104,28 +96,9 @@ objects:
     border: 0.0254
     border_rgba: [1, 1, 1, 1]
 
-  - type: qr
-    name: T1
-    center: [22.2, 10.6]
-    color: [0.05, 0.50, 0.55]
-    data: "SKYSCAN T1"
-  - type: qr
-    name: T2
-    center: [48.8, 11.0]
-    color: [0.0, 0.0, 0.0]
-    data: "SKYSCAN T2"
-  - type: qr
-    name: T3
-    center: [23.0, -3.2]
-    color: [0.75, 0.30, 0.10]
-    data: "SKYSCAN T3"
-  - type: qr
-    name: T4
-    center: [32.6, -11.1]
-    color: [0.45, 0.15, 0.55]
-    data: "SKYSCAN T4"
-  - type: qr
-    name: T5
-    center: [43.4, -7.9]
-    color: [0.05, 0.50, 0.55]
-    data: "SKYSCAN T5"
+  # delivery markers: a different pattern (id) on each; the one matching Target A is the target
+  - {type: aruco, name: T1, center: [22.2, 10.6], id: 3}
+  - {type: aruco, name: T2, center: [48.8, 11.0], id: 11}
+  - {type: aruco, name: T3, center: [23.0, -3.2], id: 17}
+  - {type: aruco, name: T4, center: [32.6, -11.1], id: 23}
+  - {type: aruco, name: T5, center: [43.4, -7.9], id: 42}

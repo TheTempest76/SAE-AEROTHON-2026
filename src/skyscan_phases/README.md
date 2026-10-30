@@ -30,7 +30,7 @@ Phase code is deliberately thin. It only sequences `Vehicle` calls and measures.
    | Cause | Fix in |
    |---|---|
    | Flight helpers, goto, abort, setpoint handling | `skyscan_mission/vehicle_interface.py` |
-   | QR decode or projection | `skyscan_mission/qr_detector.py` |
+   | Marker read or projection | `skyscan_mission/marker_detector.py`, `aruco.py` (settings: `tools/aruco_bench`) |
    | Mission logic or parameters (altitudes, speeds) | `skyscan_mission/demo_mission.py`, `config/mission.yaml` |
    | MAVLink, modes, take-off, frames | `skyscan_mavlink/bridge.py` |
    | Tuning, failsafes, sensors on the Cube | `skyscan_sim/config/sitl/skyscan_copter.parm` (and the real Cube) |
@@ -79,9 +79,9 @@ field, point the drone at the test area and measure distances with a tape.
 | p0 | `p0_preflight` | Pose, FC state, EKF, camera and range sensors alive; gimbal moves | all topics alive | props off, every power-up |
 | p1 | `p1_hover` | GUIDED position hold from the Jetson | drift ≤ 0.5 m, alt error ≤ 0.3 m over 20 s | pilot mode first, then `takeoff:=auto` |
 | p2 | `p2_box` | Line following with the carrot (what the corridor needs) | cross-track ≤ 0.4 m | – |
-| p3 | `p3_qr_read` | QR **understanding**: decode it | decoded in ≥ 50 % of frames | bench first: `fly:=false` in phases.yaml, hand-held over a printed QR |
-| p3b | `p3b_qr_fetch` | Hover, fly straight ahead until a QR decodes, send the text to the laptop (`/skyscan/phase/qr_text`, bench console pop-up), fly back | a code is decoded | QR flat on a board 3–6 m ahead of take-off; see JETSON_SETUP.md |
-| p4 | `p4_qr_locate` | QR **locating**: map position of the code | ≤ 0.5 m from the taped position, seen from all 4 viewpoints | needs camera calibration + camera pose node |
+| p3 | `p3_marker_read` | ArUco **understanding**: read the marker, and read it right | read in ≥ 50 % of frames; with `expect_key` set, **no wrong-pattern reads** | bench first: `fly:=false` in phases.yaml, hand-held over a printed marker; then raise `alt` towards the 6 m search height |
+| p3b | `p3b_marker_fetch` | Hover, fly straight ahead until a marker is read, send its pattern to the laptop (`/skyscan/phase/marker`, bench console pop-up), fly back | a marker is read | marker flat on the ground 3–6 m ahead of take-off; see JETSON_SETUP.md |
+| p4 | `p4_marker_locate` | ArUco **locating**: map position of the marker | ≤ 0.5 m from the taped position, seen from all 4 viewpoints | needs camera calibration + camera pose node |
 | p5 | `p5_obstacle_stop` | Range sensors see an obstacle and the drone stops in time | stops on the sensor, never closer than 1.0 m | walk the drone at a wall by hand, watch `/skyscan/range/*` |
 | p6 | `p6_winch` | Lower, detect touchdown, release, reel in | all steps happen | bench first (`fly: false`, drone on a stand) |
 | p7 | `p7_corridor` | Low, slow flight through a corridor with obstacles | cross-track ≤ 0.5 m, (sim) no contact | build a mock corridor with poles + tape |
@@ -126,7 +126,7 @@ LOITER and GUIDED, and the pilot practising the switch.
 ## 4. Adding a phase
 
 1. Write `def pN_name(r, p)` in `skyscan_phases/phases.py`, using `r.takeoff`, `r.goto(dx, dy, alt)`,
-   `r.hold`, `r.sleep`, `r.wait`, `r.range(topic)`, `r.qr_since(t)` and `r.trail_since(t)`.
+   `r.hold`, `r.sleep`, `r.wait`, `r.range(topic)`, `r.markers_since(t)` and `r.trail_since(t)`.
    Decide the result only through `r.expect(name, ok, value)`.
 2. Register it in `PHASES` with whether it flies.
 3. Add its parameters (including the pass thresholds) to `config/phases.yaml`, with drone overrides.

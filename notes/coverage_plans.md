@@ -4,6 +4,11 @@ This is a hand-off spec. It describes two further ways to make the delivery-zone
 whole zone, so a model (or a person) can implement them later without re-deriving the context.
 Read it together with `notes/README.md` §3.7 and the code it points to.
 
+> **Update 2026-10-30:** QR codes were replaced by ArUco markers and the forward corridor was
+> removed. Read "QR" below as "ArUco marker", `_scan_qr` as `_scan_marker`, and the candidate
+> slow-down as `MarkerTracks.undecided_recent` (`marker_slow_speed`). The search now starts from the
+> zone corner nearest the drone after Target A.
+
 ## 1. Where things stand (2026-10-29)
 
 Implemented in `src/skyscan_mission/skyscan_mission/demo_mission.py` (`_search`, `_circle_red`,
@@ -22,8 +27,8 @@ Implemented in `src/skyscan_mission/skyscan_mission/demo_mission.py` (`_search`,
   the whole zone and covers the strip beside it. Where the ring would come within
   `ring_fence_margin` of the geofence it turns back and goes round the other way. The lane pieces
   beyond the red zone are queued (`behind`) and swept after a full lane has passed it.
-* Cruise 4 m/s, slowing to 1 m/s while an undecoded QR (`/skyscan/perception/qr_candidates`) is near
-  the image centre.
+* Cruise 4 m/s, slowing to `marker_slow_speed` while a marker in view is not decided yet (fewer than
+  `markers.confirm` agreeing sightings).
 
 Measured with `tools/coverage` (stand-in autopilot, whole pattern flown; % of the zone outside the
 red zone never in the readable part of the image):
@@ -65,7 +70,7 @@ missed.
 
 ### 3.1 Survey
 
-1. After leaving the forward corridor, climb to `survey.alt` (start with 12 m; check the competition's
+1. After reading Target A, climb to `survey.alt` (start with 12 m; check the competition's
    altitude limit) with the camera at `survey.camera_pitch` (-90 is simplest).
 2. Fly a few survey points chosen so the image footprints cover the zone. Compute the ground footprint
    at that height from camera_info (width = 2·alt·tan(hfov/2), height likewise). At 12 m a 1280×720,
@@ -77,8 +82,8 @@ missed.
 4. `zone_detector.min_area_m2` (0.4) and the opening kernel are tuned for 6 m. At 12 m one pixel is
    about 2× larger: check that red is still found, and lower `open_px` if needed. The red zone's white
    border must not merge with the red.
-5. Optional: QRs are too small to decode from 12 m but `qr_candidates` may still show them. Store
-   their world positions as "probable QR" hints for 3.4.
+5. Optional: 4X4 markers of 0.5 m or more still read from 12 m (`tools/aruco_bench`), so the survey
+   itself may find the target. Store every marker seen as a hint for 3.4.
 
 ### 3.2 Cells: boustrophedon cell decomposition (BCD)
 
@@ -100,7 +105,7 @@ the lane frame (s along lanes, t across).
    depth-first from the cell containing the start corner, or solve a small TSP on cell entry/exit
    points (≤ 10 cells, brute force or nearest-neighbour + 2-opt). Between cells use `_transit`, which
    already routes round red.
-5. Fly each lane with the existing `_fly(..., self._scan_qr)` so QR matching, slow-down and the red
+5. Fly each lane with the existing `_fly(..., self._scan_marker)` so marker matching, slow-down and the red
    lookahead keep working. If `_fly` returns "red" (a zone the survey missed), add it to the map,
    recompute the cells for the unflown part and continue. That is A's behaviour as a fallback.
 
@@ -151,12 +156,12 @@ everything the plan cannot know about: the real readable width, wind drift, stop
 
 1. holes = zone cells, not red-buffered, not seen. Open the mask by about 0.5 m to drop slivers, then
    `cv2.connectedComponentsWithStats`. Ignore holes smaller than `coverage.min_hole_m2` (1 m², about
-   half a QR's area).
+   a marker's area).
 2. For each hole, take its minimum-area rectangle (`cv2.minAreaRect`) and plan passes along the
    rectangle's long axis, spaced at the C spacing, clipped to the hole plus half a strip either side.
    A hole narrower than one strip gets a single pass along its centre line.
 3. Order the holes nearest-first, or by a small TSP, from the current position. Fly with
-   `_transit` + `_fly(..., self._scan_qr)` so QR matching and red avoidance stay on.
+   `_transit` + `_fly(..., self._scan_marker)` so marker matching and red avoidance stay on.
 4. After each pass, re-mark coverage and re-check the hole. Give up on a hole after 2 attempts (for
    example, it is unreachable behind red at the fence) and log it with its area and position.
 5. Respect the search timeout. If time runs short, fill the largest holes first.
@@ -174,7 +179,7 @@ coverage:
 ### 4.4 Expected effect
 
 D sits on top of A+C or B+C, and its result depends on `readable_fraction` being set from a real
-measurement (hover and pass over a printed QR at 6 m and 4 m/s with the GoPro). With the value
+measurement (hover and pass over a printed marker at 6 m and 4 m/s with the GoPro). With the value
 right, the missed area at that fraction should go to about 0. It costs extra transit at the end
 (estimate 10–40 s on the test layouts). Also publish the coverage grid (an occupancy image on a
 `/skyscan/search/coverage` topic) so the bench console or RViz can show it live.

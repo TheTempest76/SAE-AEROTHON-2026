@@ -4,7 +4,7 @@ Publishes   /skyscan/camera/image_raw     sensor_msgs/Image (rgb8), stamped at c
             /skyscan/camera/camera_info   sensor_msgs/CameraInfo, only with calibration_file
 
 calibration_file: YAML written by ROS camera_calibration (image_width, image_height, camera_matrix,
-distortion_model, distortion_coefficients). Without it there is no camera_info, so qr_detector
+distortion_model, distortion_coefficients). Without it there is no camera_info, so marker_detector
 decodes but cannot place codes on the ground (world = null): calibrate before flying the search.
 """
 import array

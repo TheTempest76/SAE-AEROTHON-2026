@@ -40,6 +40,18 @@ def make_qr_png(data, color, quiet_zone, path, module_px=16):
     return code.shape[0]
 
 
+def make_aruco_png(dictionary, marker_id, quiet_cells, path, px_per_cell=32):
+    """Write an ArUco marker PNG (black border included, white quiet zone around it). Returns the cells
+    across the marker itself (border included), e.g. 6 for a 4X4 dictionary."""
+    d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, "DICT_" + dictionary))
+    n = d.markerSize + 2
+    img = cv2.aruco.generateImageMarker(d, marker_id, n * px_per_cell, borderBits=1) \
+        if hasattr(cv2.aruco, "generateImageMarker") else cv2.aruco.drawMarker(d, marker_id, n * px_per_cell, borderBits=1)
+    img = np.pad(img, quiet_cells * px_per_cell, constant_values=255)
+    cv2.imwrite(str(path), img)
+    return n
+
+
 class _Ctx:
     """Shared state while building: the doc, asset dir and a z-layer counter for flat zones."""
 
@@ -85,29 +97,47 @@ def _build_zone(ctx, o):
     ctx.markers.append({"type": "zone", "name": o["name"], "center": list(c[:2]), "size": list(s), "yaw": yaw})
 
 
-def _build_qr(ctx, o):
-    size = o.get("size", ctx.defaults.get("qr_size", 1.5))
-    qz = ctx.defaults.get("qr_quiet_zone", 2)
-    png = ctx.asset_dir / f"qr_{o['name']}.png"
-    make_qr_png(o["data"], o.get("color", [0, 0, 0]), qz, png)
+def _textured_square(ctx, o, png, size, kind):
+    """A flat square of `size` m on the ground (or raised on a post) showing png. Returns its height."""
     a = ctx.doc.asset
-    sub(a, "texture", name=f"tex_qr_{o['name']}", type="2d", file=str(png))
-    sub(a, "material", name=f"mat_qr_{o['name']}", texture=f"tex_qr_{o['name']}", texrepeat=[1, 1],
+    sub(a, "texture", name=f"tex_{kind}_{o['name']}", type="2d", file=str(png))
+    sub(a, "material", name=f"mat_{kind}_{o['name']}", texture=f"tex_{kind}_{o['name']}", texrepeat=[1, 1],
         texuniform="false", specular=0.1, shininess=0.0)
     elev = o.get("elevation", 0.0)
     z = elev + ctx.next_z() if elev == 0 else elev
     c = o["center"]
     # A plane with a 2d texture maps the image exactly once across its extent.
     # The image is flipped vertically by MuJoCo's texture loader so we compensate with the
-    # plane's orientation (verified by decoding a rendered top view in test/test_world.py).
-    sub(ctx.doc.worldbody, "geom", name=f"qr_{o['name']}", type="plane", pos=[c[0], c[1], z],
-        size=[size / 2, size / 2, 0.1], quat=_quat_yaw(o.get("yaw", 0.0)), material=f"mat_qr_{o['name']}",
+    # plane's orientation (verified by decoding a rendered top view in test/test_sim.py).
+    sub(ctx.doc.worldbody, "geom", name=f"{kind}_{o['name']}", type="plane", pos=[c[0], c[1], z],
+        size=[size / 2, size / 2, 0.1], quat=_quat_yaw(o.get("yaw", 0.0)), material=f"mat_{kind}_{o['name']}",
         **VISUAL)
     if elev > 0:  # raised marker: add a post
         sub(ctx.doc.worldbody, "geom", type="box", pos=[c[0], c[1], elev / 2 - 0.01],
             size=[0.05, 0.05, elev / 2 - 0.01], rgba=[0.3, 0.3, 0.3, 1], **WORLD)
-    ctx.markers.append({"type": "qr", "name": o["name"], "center": list(c[:2]), "size": size,
+    return elev
+
+
+def _build_qr(ctx, o):
+    size = o.get("size", ctx.defaults.get("qr_size", 1.5))
+    png = ctx.asset_dir / f"qr_{o['name']}.png"
+    make_qr_png(o["data"], o.get("color", [0, 0, 0]), ctx.defaults.get("qr_quiet_zone", 2), png)
+    elev = _textured_square(ctx, o, png, size, "qr")
+    ctx.markers.append({"type": "qr", "name": o["name"], "center": list(o["center"][:2]), "size": size,
                         "data": o["data"], "elevation": elev})
+
+
+def _build_aruco(ctx, o):
+    # size = edge of the black square (what the rules call the marker size); the white quiet zone
+    # around it is added on top
+    size = o.get("size", ctx.defaults.get("aruco_size", 1.0))
+    dic = o.get("dictionary", ctx.defaults.get("aruco_dictionary", "4X4_50"))
+    quiet = ctx.defaults.get("aruco_quiet_cells", 1)
+    png = ctx.asset_dir / f"aruco_{o['name']}.png"
+    n = make_aruco_png(dic, o["id"], quiet, png)
+    elev = _textured_square(ctx, o, png, size * (n + 2 * quiet) / n, "aruco")
+    ctx.markers.append({"type": "aruco", "name": o["name"], "center": list(o["center"][:2]), "size": size,
+                        "dictionary": dic, "id": o["id"], "key": f"{dic}:{o['id']}", "elevation": elev})
 
 
 def _build_box(ctx, o):
@@ -191,6 +221,7 @@ def _build_corridor(ctx, o):
 BUILDERS = {
     "zone": _build_zone,
     "qr": _build_qr,
+    "aruco": _build_aruco,
     "box": _build_box,
     "cylinder": _build_cylinder,
     "corridor": _build_corridor,

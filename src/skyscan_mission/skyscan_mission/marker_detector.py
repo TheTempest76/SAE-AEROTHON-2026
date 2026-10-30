@@ -1,16 +1,18 @@
-"""QR detection + ground projection.
+"""ArUco marker detection + ground projection.
 
 Subscribes  /skyscan/camera/image_raw, /skyscan/camera/camera_info, /skyscan/camera/pose
-Publishes   /skyscan/perception/qr   std_msgs/String JSON list of
-            {"data": str, "pixel": [u, v], "pixel_norm": [u/W, v/H], "corners": [[u, v] x4],
-             "world": [x, y] | null, "t": float}
-            /skyscan/perception/qr_candidates   same, for codes found but NOT decoded (no "data"),
-            so the mission can slow down to read them
+Publishes   /skyscan/perception/markers   std_msgs/String JSON list of
+            {"key": "4X4_50:7", "dict": "4X4_50", "id": 7, "pixel": [u, v], "pixel_norm": [u/W, v/H],
+             "corners": [[u, v] x4], "px_per_cell": float, "world": [x, y] | null, "t": float}
 
-"world" is where the QR centre ray hits the ground plane z = ground_z in the map frame,
+Two markers match when their keys are equal (same dictionary, same id = same bit pattern). Which
+dictionaries, how strict the decoding is and which ids are accepted are parameters (see aruco.py and
+tools/aruco_bench for how to choose them for the marker size and flying height).
+
+"world" is where the marker centre ray hits the ground plane z = ground_z in the map frame,
 using the camera pose *at the image timestamp* (message_filters time sync). Works the same
-on the Jetson with the real A8 mini stream as long as something publishes the camera pose
-(vehicle pose + gimbal attitude) and camera_info holds the calibrated intrinsics.
+on the Jetson as long as camera_pose publishes the camera pose and camera_info holds the
+calibrated intrinsics.
 
 Detection runs in its own thread on the newest synced pair, so a slow decode drops frames
 instead of building latency or starving the other subscriptions.
@@ -29,6 +31,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
+from .aruco import Detector
+
 
 def quat_to_R(w, x, y, z):
     return np.array([
@@ -38,31 +42,26 @@ def quat_to_R(w, x, y, z):
     ])
 
 
-class QrDetector(Node):
+class MarkerDetector(Node):
     def __init__(self):
-        super().__init__("qr_detector")
+        super().__init__("marker_detector")
         self.declare_parameter("ground_z", 0.0)
         self.declare_parameter("show", False)
         self.declare_parameter("sync_slop", 0.03)  # s, image <-> pose
-        self.declare_parameter("decoder", "zbar")  # zbar (pyzbar, faster, more tolerant) | opencv
-        self.declare_parameter("use_pose", True)   # false: decode images alone, "world" is always null
-        # codes found but not decoded -> /skyscan/perception/qr_candidates (the mission slows down for
-        # them). Free with decoder:=opencv; with zbar it costs an extra OpenCV detection per frame.
-        self.declare_parameter("find_undecoded", False)
+        self.declare_parameter("use_pose", True)   # false: detect in images alone, "world" is always null
+        self.declare_parameter("dictionaries", "4X4_50")  # comma-separated, e.g. "4X4_50,APRILTAG_36h11"
+        self.declare_parameter("error_correction", 0.0)   # 0: only a perfect bit pattern counts
+        self.declare_parameter("min_px_per_cell", 3.0)    # smaller in the image -> ignored
+        self.declare_parameter("valid_ids", "")           # comma-separated ids to accept; empty = all
         # OpenCV's own thread pool brings nothing at 1280x720 / 10 Hz (measured: same ms per frame on
         # 1 thread as on 16) but keeps every core busy, which starves the sim / the other nodes.
         self.declare_parameter("cv_threads", 1)
         cv2.setNumThreads(self.get_parameter("cv_threads").value)
         self.K, self.D, self.fisheye = None, np.zeros(5), False
-        self.decoder = self.get_parameter("decoder").value
-        if self.decoder == "zbar":
-            try:
-                from pyzbar import pyzbar
-                self.zbar = pyzbar
-            except ImportError:
-                self.get_logger().warn("pyzbar not installed (pip install pyzbar; needs libzbar0): using opencv")
-                self.decoder = "opencv"
-        self.det = cv2.QRCodeDetector()
+        gp = lambda n: self.get_parameter(n).value  # noqa: E731
+        ids = [int(x) for x in str(gp("valid_ids")).split(",") if x.strip()]
+        self.det = Detector([n.strip() for n in gp("dictionaries").split(",") if n.strip()],
+                            gp("error_correction"), gp("min_px_per_cell"), ids or None)
         self._latest = None
         self._cv = threading.Condition()
 
@@ -76,9 +75,10 @@ class QrDetector(Node):
             self.sync.registerCallback(self.on_pair)
         else:
             self.create_subscription(Image, "/skyscan/camera/image_raw", lambda m: self.on_pair(m, None), img_qos)
-        self.get_logger().info(f"decoder={self.decoder} use_pose={self.get_parameter('use_pose').value}")
-        self.pub = self.create_publisher(String, "/skyscan/perception/qr", 10)
-        self.pub_cand = self.create_publisher(String, "/skyscan/perception/qr_candidates", 10)
+        self.get_logger().info(f"dictionaries={self.det.names} error_correction={gp('error_correction')} "
+                               f"min_px_per_cell={gp('min_px_per_cell')} valid_ids={ids or 'all'} "
+                               f"use_pose={gp('use_pose')}")
+        self.pub = self.create_publisher(String, "/skyscan/perception/markers", 10)
         threading.Thread(target=self._worker, daemon=True).start()
 
     def on_info(self, m):
@@ -115,57 +115,31 @@ class QrDetector(Node):
             if pair is not None:
                 self.process(*pair)
 
-    def decode(self, gray):
-        """([(data, 4x2 corners)] decoded, [4x2 corners] found but not decoded) in a grayscale image."""
-        if self.decoder == "zbar":
-            res = []
-            for s in self.zbar.decode(gray, symbols=[self.zbar.ZBarSymbol.QRCODE]):
-                quad = np.array(s.polygon, float)
-                if len(quad) != 4:  # zbar gives the hull; fall back to the bounding box
-                    x, y, w, h = s.rect
-                    quad = np.array([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], float)
-                res.append((s.data.decode("utf-8", errors="replace"), quad))
-            und = []
-            if self.get_parameter("find_undecoded").value:
-                ok, pts = self.det.detectMulti(gray)
-                if ok:  # OpenCV found codes; keep those zbar did not decode
-                    und = [q for q in pts if all(np.linalg.norm(q.mean(0) - d[1].mean(0)) > 20 for d in res)]
-            return res, und
-        ok, datas, pts, _ = self.det.detectAndDecodeMulti(gray)
-        if not ok or pts is None:
-            return [], []
-        return [(d, q) for d, q in zip(datas, pts) if d], [q for d, q in zip(datas, pts) if not d]
-
     def process(self, m, pose):
         img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY) if img.shape[2] == 3 else img[..., 0]
         t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
-        decoded, undecoded = self.decode(gray)
-        out, cand = [], []
-        for data, quad in decoded + [("", q) for q in undecoded]:
-            c = quad.mean(axis=0)
-            d = {"pixel": c.tolist(), "pixel_norm": [float(c[0]) / m.width, float(c[1]) / m.height],
-                 "corners": quad.tolist(), "world": self.project(c, pose), "t": t}
-            if data:
-                out.append({"data": data, **d})
-            else:
-                cand.append(d)
+        out = []
+        for d in self.det.detect(gray):
+            c = d["corners"].mean(axis=0)
+            out.append({"key": d["key"], "dict": d["dict"], "id": d["id"], "pixel": c.tolist(),
+                        "pixel_norm": [float(c[0]) / m.width, float(c[1]) / m.height],
+                        "corners": d["corners"].tolist(), "px_per_cell": round(d["px_per_cell"], 1),
+                        "world": self.project(c, pose), "t": t})
         if out:
             self.pub.publish(String(data=json.dumps(out)))
-        if cand:
-            self.pub_cand.publish(String(data=json.dumps(cand)))
         if self.get_parameter("show").value:
             vis = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
             for d in out:
                 cv2.polylines(vis, [np.int32(d["corners"])], True, (0, 0, 255), 3)
-                cv2.putText(vis, d["data"], tuple(np.int32(d["pixel"])), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-            cv2.imshow("gimbal camera", vis)
+                cv2.putText(vis, d["key"], tuple(np.int32(d["pixel"])), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+            cv2.imshow("markers", vis)
             cv2.waitKey(1)
 
 
 def main():
     rclpy.init()
-    n = QrDetector()
+    n = MarkerDetector()
     try:
         rclpy.spin(n)
     except (KeyboardInterrupt, ExternalShutdownException):
