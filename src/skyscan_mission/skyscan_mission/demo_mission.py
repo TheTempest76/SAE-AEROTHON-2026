@@ -14,6 +14,16 @@ Exit corridor: the camera finds its mouth (cloth pose); inside, the obstacles ar
 range sensors (/skyscan/range/*) into an occupancy grid (corridor_nav.CorridorMap) and the drone
 flies lanes through cells the sensors have seen free, sweeping its yaw when the way ahead is unknown.
 
+Safety, as the phase runner's (mission.yaml -> safety.<target>):
+  start gate   take-off auto (the mission arms; after /skyscan/mission/start unless autostart) or pilot
+               (the pilot takes off in LOITER, switching to GUIDED starts the mission)
+  watchdog     every 0.1 s while flying: altitude, distance from take-off, mission duration, pose age.
+               Any breach -> LAND. Pilot mode: leaving GUIDED stops the mission for good (no LAND sent)
+  abort        /skyscan/mission/abort (std_srvs/Trigger, the bench console's ABORT) -> LAND
+
+    ros2 run skyscan_mission demo_mission                                    (target:=sim)
+    ros2 run skyscan_mission demo_mission --ros-args -p target:=drone        (overrides.drone, safety.drone)
+
 Known shortcut (marked TODO) that the real mission must replace:
   * "payload on ground" comes from the sim; on hardware use winch line tension/slack.
 """
@@ -22,17 +32,21 @@ import json
 import math
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import cv2
 import numpy as np
 import rclpy
 import yaml
+from geometry_msgs.msg import PoseStamped
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Range
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from .corridor_nav import CorridorMap
 from .marker_match import MarkerTracks, vote
@@ -44,17 +58,46 @@ def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def merged(base, over):
+    """base with over merged in, nested dicts key by key (mission.yaml overrides.<target>)."""
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = merged(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+class MissionAbort(Exception):
+    pass
+
+
 class DemoMission(Node):
     def __init__(self):
         super().__init__("skyscan_demo_mission")
-        self.declare_parameter("mission_config", "")
-        p = self.get_parameter("mission_config").value
+        dyn = ParameterDescriptor(dynamic_typing=True)
+        for name, default in (("mission_config", ""), ("target", "sim"), ("takeoff", ""), ("autostart", "")):
+            self.declare_parameter(name, default, dyn)
+        gp = lambda n: self.get_parameter(n).value  # noqa: E731
+        p = gp("mission_config")
         if not p:
             from ament_index_python.packages import get_package_share_directory
 
             p = Path(get_package_share_directory("skyscan_mission")) / "config" / "mission.yaml"
-        self.cfg = yaml.safe_load(open(p))
+        raw = yaml.safe_load(open(p))
+        self.platform = gp("target")  # sim | drone (self.target is the Target A pattern)
+        self.cfg = merged(raw, (raw.get("overrides") or {}).get(self.platform))
+        self.safety = dict(self.cfg["safety"][self.platform])
+        if gp("takeoff"):
+            self.safety["takeoff"] = gp("takeoff")
+        a = gp("autostart")
+        if a not in ("", None):
+            self.safety["autostart"] = a if isinstance(a, bool) else str(a).lower() in ("true", "1")
         self.v = Vehicle(self, backend=self.cfg["backend"])
+        self.home, self.ground_z, self.max_radius = np.zeros(3), 0.0, None
+        self.flying = False
+        self.abort_reason = None
+        self.started = threading.Event()
+        self.t_start = time.monotonic()
+        self.pose_rx = 0.0
         self.zone = DeliveryZone.from_config(self.cfg["delivery_zone"])
         self.red = RedMap(self.zone, self.cfg["red_zone"]["buffer"])
         self._preload_no_fly()
@@ -81,6 +124,11 @@ class DemoMission(Node):
         for rs in self.cfg["range_sensors"]:
             rs = {**rs, "pos": np.array(rs["pos"], float), "dir": np.array(rs["dir"], float) / np.linalg.norm(rs["dir"])}
             self.create_subscription(Range, rs["topic"], lambda m, rs=rs: self._on_range(rs, m), qos_profile_sensor_data)
+        self.create_subscription(PoseStamped, "/mavros/local_position/pose",
+                                 lambda m: setattr(self, "pose_rx", time.monotonic()), 10)
+        self.create_service(Trigger, "/skyscan/mission/start", self._srv_start)
+        self.create_service(Trigger, "/skyscan/mission/abort", self._srv_abort)
+        threading.Thread(target=self._watchdog, daemon=True).start()
 
     def _preload_no_fly(self):
         """Measured no-fly zones (mission.yaml no_fly) go into the red map before take-off, grown so the
@@ -135,6 +183,7 @@ class DemoMission(Node):
         self.markers.clear()
         ta = self._xy(sc["target_A"])
         while time.monotonic() - t0 < sc["timeout"]:
+            self._check()
             now = time.monotonic()
             for d in [d for d in self.markers if d.get("_used") is None]:
                 d["_used"] = True
@@ -149,6 +198,88 @@ class DemoMission(Node):
         self.get_logger().error(f"   Target A not read reliably ({len(keys)} reads, best {key} at {share:.0%})")
         return None
 
+    # ------------------------------------------------------------------ safety
+    def _srv_start(self, req, res):
+        self.started.set()
+        res.success, res.message = True, "starting the mission"
+        return res
+
+    def _srv_abort(self, req, res):
+        self.abort("abort requested on /skyscan/mission/abort")
+        res.success, res.message = True, "aborting: LAND" if self.flying else "aborted before take-off"
+        return res
+
+    def abort(self, reason, land=True):
+        if self.abort_reason is not None:
+            return
+        self.abort_reason = reason
+        self.get_logger().error(f"ABORT: {reason}")
+        if land and self.flying:
+            threading.Thread(target=self.v.abort, args=(reason,), daemon=True).start()
+        else:
+            self.v.abort(reason, land=False)
+
+    def _check(self):
+        """Raise MissionAbort once the mission is aborted (call it between steps and in waiting loops)."""
+        if self.abort_reason is not None or self.v.aborted:
+            raise MissionAbort(self.abort_reason or "aborted")
+        if not self.context.ok():
+            raise MissionAbort("ROS is shutting down")
+
+    def _watchdog(self):
+        pilot_mode = self.safety["takeoff"] == "pilot" or self.platform == "drone"
+        while rclpy.ok():
+            time.sleep(0.1)
+            if not self.flying or self.abort_reason is not None or self.v.pos is None:
+                continue
+            s, pos = self.safety, self.v.pos.copy()
+            alt = pos[2] - self.ground_z
+            radius = float(np.linalg.norm(pos[:2] - self.home[:2]))
+            mode = self.v.fc_state.get("mode", "")
+            if pilot_mode and mode and mode != "GUIDED":
+                self.abort(f"pilot took over (mode {mode})", land=False)
+            elif alt > s["max_alt"]:
+                self.abort(f"altitude {alt:.1f} m > max_alt {s['max_alt']} m")
+            elif radius > self.max_radius:
+                self.abort(f"{radius:.1f} m from take-off > max_radius {self.max_radius:.1f} m")
+            elif time.monotonic() - self.t_start > s["mission_timeout"]:
+                self.abort(f"mission took longer than mission_timeout {s['mission_timeout']} s")
+            elif time.monotonic() - self.pose_rx > 1.0:
+                self.abort("no pose for 1 s")
+
+    def _start_gate(self):
+        v, s, log = self.v, self.safety, self.get_logger()
+        v.wait_ready()
+        if s["takeoff"] == "pilot":
+            log.warn("PILOT: arm and take off in LOITER, climb above 1 m, then switch to GUIDED to start the mission. "
+                     "Switch back to LOITER at any time to take over.")
+            while not (v.fc_state.get("armed") and v.fc_state.get("mode") == "GUIDED" and v.fc_state.get("agl", 0.0) > 1.0):
+                self._check()
+                time.sleep(0.05)
+            self.ground_z = v.pos[2] - v.fc_state["agl"]
+            self.flying = True
+        else:
+            if not s["autostart"]:
+                log.warn("ready: ros2 service call /skyscan/mission/start std_srvs/srv/Trigger (bench console: Start)")
+                while not self.started.wait(0.1):
+                    self._check()
+            self.ground_z = v.pos[2]
+        self.home = v.pos.copy()
+        self.max_radius = s["max_radius"] or float(
+            np.max(np.linalg.norm(self.zone.corners - self.home[:2], axis=1)) + s["radius_margin"])
+        self.t_start = time.monotonic()
+        log.info(f"=== mission on {self.platform}: take-off {s['takeoff']}, watchdog max_alt {s['max_alt']} m, "
+                 f"max_radius {self.max_radius:.1f} m, timeout {s['mission_timeout']:.0f} s ===")
+        if self.flying:
+            v.set_position(v.pos, v.yaw)
+
+    def _wait_landed(self, timeout=90.0):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout and rclpy.ok():
+            if not self.v.fc_state.get("armed", True) or self.safety["takeoff"] == "pilot":
+                return
+            time.sleep(0.1)
+
     def _xy(self, p):
         """A point given in the delivery_zone frame (local or gps) -> map xy."""
         dz = self.cfg["delivery_zone"]
@@ -156,12 +287,32 @@ class DemoMission(Node):
 
     # ------------------------------------------------------------------------------
     def run(self):
+        log = self.get_logger()
+        try:
+            self._start_gate()
+            self._mission()
+        except Exception as e:  # MissionAbort, or a bug: either way get the drone down
+            reason = str(e) or type(e).__name__
+            if not isinstance(e, MissionAbort):
+                log.error(traceback.format_exc())
+            if self.flying:
+                self.abort(reason)
+                self._wait_landed()
+            log.error(f"=== mission stopped: {reason} ===")
+        self.flying = False
+
+    def _mission(self):
         c, v, log = self.cfg, self.v, self.get_logger()
-        v.wait_ready()
         log.info("1/6 lift off")
         v.gimbal(-90.0)
-        v.arm()
-        v.takeoff(c["takeoff_alt"])
+        if self.safety["takeoff"] == "pilot":  # already airborne in GUIDED
+            v.goto([v.pos[0], v.pos[1], c["takeoff_alt"]], yaw=v.yaw, tol=0.3)
+        else:
+            if not v.arm():
+                raise MissionAbort("arming failed")
+            self.flying = True
+            v.takeoff(c["takeoff_alt"])
+        self._check()
 
         log.info("2/6 read Target A")
         sc = c["scan"]
@@ -176,18 +327,23 @@ class DemoMission(Node):
         s = c["search"]
         v.goto([ta[0], ta[1], s["alt"]], yaw=v.yaw, tol=0.5)
         hit = self._search(s)
+        self._check()
         if hit is None:
             log.error("target not found - returning")
         else:
             log.info(f"4/6 deliver to {self.target} at {np.round(hit, 2)}")
             self._transit(hit, s["alt"])
             self._deliver(hit)
+        self._check()
 
         log.info("5/6 exit corridor")
         self._exit()
+        self._check()
 
         log.info("6/6 land")
         v.goto([0.0, 0.0, c["takeoff_alt"]], yaw=0.0, tol=0.3)
+        self._check()
+        self.flying = False  # watchdog off: LAND is not a breach (nor a pilot takeover)
         v.land()
         for e in v.events:
             log.info(f"sim event: {e}")
@@ -562,6 +718,7 @@ class DemoMission(Node):
         v.winch_length(dl["line_length"])
         t0 = v.ros_time()  # sim time in the sim, so a slower-than-real-time sim does not time out early
         while not v.winch.get("payload_on_ground"):  # TODO(hardware): line tension / slack sensing
+            self._check()
             if v.ros_time() - t0 > dl["timeout"]:
                 self.get_logger().error("   payload never touched down - reeling in")
                 v.winch_length(0.0)
@@ -780,7 +937,8 @@ def main():
     try:
         node.run()
     except KeyboardInterrupt:
-        pass
+        if node.flying:
+            node.v.abort("Ctrl-C")
     finally:
         ex.shutdown()
         node.destroy_node()

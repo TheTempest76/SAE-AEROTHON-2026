@@ -290,6 +290,7 @@ mission nodes connect to MAVROS instead of the sim:
 | `/skyscan/perception/zones` | String (JSON list) | zone_detector (red zones, blue exit-corridor cloth) | same node on the Jetson |
 | `/skyscan/range/<name>` | Range | sim (rays, `drone.yaml → sensors.range_sensors`) | ultrasonic / lidar driver node |
 | `/skyscan/phase/result`, `/skyscan/phase/start`, `/skyscan/phase/abort` | String (JSON) / Trigger / Trigger | skyscan_phases | skyscan_phases |
+| `/skyscan/mission/start`, `/skyscan/mission/abort` | Trigger / Trigger | demo_mission | demo_mission |
 | `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout; the mission does not use the layout) | — |
 | `/clock`, `/tf` (`map → base_link → gimbal_camera_optical`) | | sim | MAVROS / your TF nodes |
 
@@ -444,6 +445,11 @@ pass gate. Fixes for failures go into the main packages, not the phase code. See
 [src/skyscan_phases/README.md](../src/skyscan_phases/README.md).
 `Vehicle.abort(reason, land=True)` is the shared abort path: it stops all setpoints, makes `goto()`
 return False and lands. With `land=False` it only stops the setpoints, for when the pilot has taken over.
+The full mission has the same safety as the phase runner (`mission.yaml → safety.<target>`): a start
+gate (auto take-off after `/skyscan/mission/start` unless `autostart`, or pilot take-off + GUIDED),
+a watchdog (altitude, distance from take-off, duration, pose age → LAND; leaving GUIDED in pilot mode
+stops it) and `/skyscan/mission/abort`. `demo_mission target:=drone` also merges
+`mission.yaml → overrides.drone` (fixed straight-down camera, no banner look).
 
 ---
 

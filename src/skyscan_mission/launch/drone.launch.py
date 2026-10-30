@@ -8,10 +8,11 @@ or start the bench console. The phase launch starts marker_detector itself for t
 
 connection          Cube link. Default: our Cube Orange+ on USB (if00 = MAVLink). Also /dev/ttyACM0,
                     /dev/ttyTHS1 (TELEM2 on the Jetson UART, baud 921600), udp:0.0.0.0:14550
-camera_device       the Osmo Action 4 in webcam mode (v4l2-ctl --list-devices)
+camera_device       the DJI Osmo Pro in webcam (UVC) mode, fixed, looking straight down (v4l2-ctl --list-devices)
 camera_calibration  camera_info YAML from camera_calibration; without it codes decode but get no
                     ground position (fine for p3/p3b, needed for p4 and the search)
 image_top_yaw       where the top of the image points: 0 = the drone's nose, 90 = its left side
+camera_offset       [forward, left, up] m, lens position from the drone's centre (base_link)
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -32,6 +33,7 @@ def generate_launch_description():
         DeclareLaunchArgument("camera_height", default_value="1080"),
         DeclareLaunchArgument("camera_calibration", default_value="''"),
         DeclareLaunchArgument("image_top_yaw", default_value="0.0"),
+        DeclareLaunchArgument("camera_offset", default_value="[0.0, 0.0, -0.05]"),
     ]
     cam_on = IfCondition(LC("camera"))
     return LaunchDescription(args + [
@@ -41,5 +43,5 @@ def generate_launch_description():
              parameters=[{"device": LC("camera_device"), "width": LC("camera_width"),
                           "height": LC("camera_height"), "calibration_file": LC("camera_calibration")}]),
         Node(package="skyscan_mission", executable="camera_pose", output="screen", condition=cam_on,
-             parameters=[{"image_top_yaw_deg": LC("image_top_yaw")}]),
+             parameters=[{"image_top_yaw_deg": LC("image_top_yaw"), "offset": LC("camera_offset")}]),
     ])

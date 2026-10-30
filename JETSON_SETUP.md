@@ -1,7 +1,7 @@
 # Jetson setup, flying it, and the marker fetch test
 
 How to get this workspace onto the Jetson Orin Nano and wire and set up the drone (Cube Orange+ on USB,
-Osmo Action 4 straight down) so it can fly from the Jetson. Then fly the phase tests in order,
+DJI Osmo Pro fixed, looking straight down) so it can fly from the Jetson. Then fly the phase tests in order,
 starting with `p3b_marker_fetch`: take off, hover, fly straight ahead to an ArUco marker, read its
 pattern, send it to the laptop, fly back.
 
@@ -12,7 +12,8 @@ How the whole thing works on the field (map frame, geofence, every way to abort)
 
 **Contents:** 1 Jetson software · 2 Wiring and power · 3 Cube (ArduPilot) set-up · 4 Camera
 calibration · 5 Network · 6 Before every flight · 7 The marker fetch test · 8 Flying the phases in
-order · 9 Not on the real drone yet · 10 Try it in the simulator · 11 Troubleshooting
+order · 9 Not on the real drone yet · 10 Try it in the simulator · 11 Troubleshooting ·
+**12 mission.yaml for the real-life test** · 13 Taking pictures from the console
 
 ---
 
@@ -75,13 +76,14 @@ tegrastats                       # CPU/GPU load and temperature while the bring-
 |---|---|---|
 | Cube ↔ Jetson (MAVLink) | **USB** (Cube's micro-USB / USB-C to a Jetson USB port) | Simplest. Shows up as `/dev/serial/by-id/usb-CubePilot_CubeOrange+_...-if00`. The default in `drone.launch.py` |
 | *or* Cube TELEM2 ↔ Jetson UART | TX→RX, RX→TX, GND (3.3 V logic on both) | `connection:=/dev/ttyTHS1 baud:=921600`, plus the `SERIAL2_*` params in section 3 |
-| Camera → Jetson | Osmo Action 4 in **webcam (UVC) mode** on USB | `/dev/video0` usually (`v4l2-ctl --list-devices`) |
+| Camera → Jetson | DJI Osmo Pro in **webcam (UVC) mode** on USB | `/dev/video0` usually (`v4l2-ctl --list-devices`) |
 | Jetson power | Its own regulator from the flight battery | Never from the Cube's servo rail. The dev kit runs from the 19 V adapter it ships with; check your carrier board's input range, and size the regulator for ~25 W |
 | RC receiver → Cube | RCIN | The pilot's link, needed for the mode switch and emergency stop (section 3) |
 | GPS/compass → Cube | GPS1 port | The Cube Orange+ has **no internal compass**: without the GPS module there is no heading, no GUIDED, no arming |
 
 Mount the camera rigidly, pointing straight down, image top towards the nose (otherwise set
-`image_top_yaw` in `drone.launch.py`, see section 4). Keep USB cables away from the GPS mast: USB 3
+`image_top_yaw` in `drone.launch.py`, see section 4). Measure where the lens sits from the drone's
+centre (forward, left, up, in metres) for `camera_offset`. Keep USB cables away from the GPS mast: USB 3
 noise degrades GPS reception.
 
 ---
@@ -161,6 +163,14 @@ calibration). If the camera has a "linear" lens mode, it makes calibration easie
 `image_top_yaw` (in `drone.launch.py`): 0 if the top of the image points at the drone's nose, 90 if at
 its left side. Check it with `p4_marker_locate`: a wrong value makes the located position swing
 around the marker as the drone turns.
+
+`camera_offset` (in `drone.launch.py`, default `[0.0, 0.0, -0.05]`): the lens position from the
+drone's centre, `[forward, left, up]` in metres, e.g.
+`camera_offset:="[0.08, 0.0, -0.06]"` if the Osmo hangs 8 cm ahead of the centre and 6 cm below it.
+
+The Osmo's lens is very wide. Calibrate in the lens mode you fly with. If the image is strongly
+curved at the edges, either use the camera's distortion-correction (linear) mode, or calibrate
+with the fisheye model (`equidistant`).
 
 ---
 
@@ -274,8 +284,9 @@ Results → **Copy TEST_LOG.md row**). The pass gates and reasons are in `src/sk
 | `p6_winch` | bench first (`fly: false`, drone on a stand) | lower, touchdown, release, reel in. **Needs a winch driver** (section 9) |
 | `p7_corridor` | a mock corridor (poles + tape), dimensions in `phases.yaml → overrides.drone` | cross-track ≤ 0.5 m |
 
-Only then the full mission. Read `notes/field_operations.md` §4b and §7 first: it has no start
-button or abort of its own yet.
+Only then the full mission: set up `mission.yaml` as in section 12 and start it with
+`target:=drone` (`notes/field_operations.md` §4b). It has the same start gate (pilot take-off,
+GUIDED starts it), watchdog and console ABORT as the phases.
 
 ---
 
@@ -288,10 +299,7 @@ The mission and phases talk to these topics. In the sim, the simulator provides 
 |---|---|---|
 | Range-sensor driver (ultrasonic / 1D lidar) | `sensor_msgs/Range` on `/skyscan/range/us_front`, `us_left`, `us_right`; `inf` for no echo; mounts must match `mission.yaml → range_sensors` | exit-corridor flight, `p5`, `p0` (`range_topics`) |
 | Winch driver | `/skyscan/winch/cmd_length` (Float32, m of line), `/skyscan/winch/release` (std_srvs/Trigger), `/skyscan/winch/state` (String JSON with `payload_on_ground`) | delivery, `p6` |
-| Forward view for the exit banner | a camera that can look level (gimbal or second camera) | `exit_corridor.banner`. **Set `enabled: false`** with the fixed down camera |
-
-The fixed camera also means `search.camera_pitch: -90` in `mission.yaml` (the sim tilts its gimbal
-to −75°).
+| Forward view for the exit banner | a camera that can look level (gimbal or second camera) | `exit_corridor.banner`. Off with the fixed down camera (`overrides.drone`, section 12) |
 
 ---
 
@@ -317,9 +325,105 @@ In the sim the drone takes off by itself, flies to the Target A marker 3.2 m ahe
 | Bridge never prints `heartbeat` | Cube powered and on USB; `ls /dev/serial/by-id/`; user in `dialout`; on TELEM2: `SERIAL2_*` params and TX/RX crossed |
 | Arming refused / never reaches GUIDED | QGC's pre-arm messages: GPS fix, compass calibrated, `RC not found`, battery monitor. The bridge's arm waits up to 120 s for the EKF |
 | `cannot open /dev/video0` | Osmo in webcam (UVC) mode; `v4l2-ctl --list-devices`; user in `video` |
+| **Take picture** says no image | the bring-up's camera is running (`ros2 topic hz /skyscan/camera/image_raw`) |
 | No marker read | `ros2 topic hz /skyscan/camera/image_raw` and `/skyscan/camera/pose` both running (the detector pairs every image with a pose); marker flat, with its white border, in focus; the detector's start-up line shows the right `dictionaries`; `px_per_cell` in the bench console at least 3 (closer or bigger marker); `python3 -c "import cv2; cv2.aruco"` works |
 | Markers read but no world position | no `camera_info`: calibrate (section 4) and pass `camera_calibration:=` |
 | Located position wrong or swinging | `image_top_yaw`, the camera `offset` in `camera_pose`, calibration done at the flight resolution |
 | Test never starts | It waits for GUIDED above 1 m with the drone armed (pilot mode) |
 | Watchdog aborts at once | `max_alt` / `max_radius` measured from where GUIDED was engaged; pose dropouts = USB link or CPU load (`tegrastats`) |
 | Laptop sees no topics | Same Wi-Fi/LAN, same `ROS_DOMAIN_ID`, `ros2 multicast receive/send`; or just use the bench console page |
+
+---
+
+## 12. `mission.yaml` for the real-life test
+
+File: `~/skyscan_ws/src/skyscan_mission/config/mission.yaml`. Edits take effect on the next start
+(no rebuild). Start the mission with `-p target:=drone` (`notes/field_operations.md` §4b). Coordinates
+are metres **east (x) / north (y) of the take-off pad**, and the drone must be powered on at the pad
+(section 3, map origin). Headings are degrees counter-clockwise from east: `heading = 90 − compass bearing`.
+
+### Already set for this drone (by `target:=drone`)
+
+`overrides.drone` and `safety.drone` at the bottom of the file. Change them only if the camera or the
+rules change.
+
+| Key | Drone value | Why |
+|---|---|---|
+| `search.camera_pitch` | `-90.0` (sim −75) | the DJI Osmo is fixed, looking straight down. Lane spacing and the drop hover follow from it |
+| `exit_corridor.banner.enabled` | `false` | a down-looking camera can't see the banner across the mouth. The drone enters by the blue cloth |
+| `delivery.refine_pitch` | `null` = follows −90 | hovers right above the code to re-read it before the drop |
+| `safety.drone.takeoff` / `autostart` | `pilot` / `false` | pilot takes off in LOITER, GUIDED starts the mission |
+| `safety.drone.max_alt` | `8.0` m | keep below the Cube's `FENCE_ALT_MAX` (search 6 m, climb over a corridor 4 m) |
+| `safety.drone.max_radius` | `null` = farthest geofence corner + `radius_margin` (5 m) | or a number in metres. Keep it inside the Cube's own fence |
+
+### Measure and set at every venue
+
+| Key | What | How |
+|---|---|---|
+| `delivery_zone.frame` | `gps` (usual) or `local` | `gps` when you read the corners in QGC |
+| `delivery_zone.origin_gps` | `[lat, lon]` of the take-off pad | drone on the pad with a GPS fix, read it in QGC |
+| `delivery_zone.corners` | the 4 corners of the delivery area (search geofence) | carry the drone to each corner and read lat/lon (§3 of the field guide). Any order |
+| `scan.target_A` | where the Target A marker is | same format as the corners. Within ~3 m (`scan.radius`) |
+| `scan.fallback_key` | the pattern to search for if Target A can't be read | `"4X4_50:<id>"` if you know the target's id. Otherwise leave it |
+| `exit_corridor.expected` | rough field-side mouth of the exit corridor | same format as the corners. A few metres off is fine, the camera finds the blue cloth |
+| `exit_corridor.approach_heading` | direction into the corridor from the field | degrees from east. Used only if the cloth isn't found |
+| `no_fly` | known red zones: `center`, `size`, `yaw` | **always metres**, even with `frame: gps`. Or `no_fly: []`: the camera avoids red it sees |
+| `safety.drone.mission_timeout` | seconds before the watchdog lands it | the round's time limit |
+
+### Measure once on this drone
+
+| Key | What | How |
+|---|---|---|
+| `range_sensors` | each obstacle sensor's topic, mount `pos` [forward, left] m, and `dir` | tape measure on the frame. Must match the range-sensor driver's topics |
+| `search.readable_fraction` | middle share of the image width where a marker reads at search speed | `p3_marker_read` at 6 m, then a pass over a printed marker at 4 m/s. The Osmo's wide lens blurs the edges, so expect less than 0.5 |
+| `search.speed`, `search.max_lead` | cruise speed and how far the carrot leads | `speed` ≤ `WPNAV_SPEED`; `max_lead` ≥ speed² / (2 × `WPNAV_ACCEL`) |
+| `corridor_nav.drone_radius` | centre to the prop-guard edge, m | tape measure |
+| `delivery.line_length` | line the winch pays out | more than `drop_alt` (5 m), no more than the spool holds |
+
+Not in `mission.yaml`, but needed for the same flight: `drone.launch.py` `camera_calibration`,
+`image_top_yaw` and `camera_offset` (section 4), and `marker_detector`'s `dictionaries` / `valid_ids`
+(the organisers' markers, field guide §3).
+
+### Check against the rules on the day (leave them if they match)
+
+`exit_corridor.width` / `length` (11.5 × 22 ft), `corridor_alt` (1.2 m, under the 1.98 m arch),
+`delivery.drop_alt` (5 m), `search.alt` (6 m), `corridor_nav.climb_alt` (above the walls).
+
+### Leave alone
+
+`backend: sim` (it means the skyscan_mavlink bridge, which is what runs on the Jetson). The margins
+(`search.margin`, `no_fly_margin`, `red_zone.*`, `corridor_nav.clearance`): they absorb GPS error,
+so don't shrink them on the field. The tuning in `markers`, `corridor_nav` and the timeouts.
+
+### Check before flying
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/skyscan_ws/install/setup.bash
+python3 -c "
+import yaml; from skyscan_mission.demo_mission import merged; from skyscan_mission.search import DeliveryZone
+raw = yaml.safe_load(open('$HOME/skyscan_ws/src/skyscan_mission/config/mission.yaml'))
+c = merged(raw, raw['overrides']['drone'])
+print('corners (m E/N of the pad):', DeliveryZone.from_config(c['delivery_zone']).corners.round(1).tolist())
+print('camera_pitch', c['search']['camera_pitch'], '| banner', c['exit_corridor']['banner']['enabled'])
+print('safety', c['safety']['drone'])"
+```
+
+The corners should match what you see on the field, `camera_pitch` should be −90 and the banner off.
+
+---
+
+## 13. Taking pictures from the console
+
+**Snapshots** card → **Take picture**: the Jetson saves the next camera frame as
+`~/skyscan_test_logs/snapshots/snap_<time>.jpg`, with a `.json` beside it (pose, FC mode, AGL). The
+laptop then fetches every picture it doesn't have yet, a piece at a time:
+
+* **Send at** caps the rate (200 kB/s by default) so pictures don't crowd out telemetry during a flight.
+* If the Wi-Fi drops (e.g. the drone flies out of range), the transfer pauses, retries at 1, 2, 4 … 30 s,
+  and carries on from where it stopped once the link is back. Pictures taken meanwhile wait on the Jetson.
+* On the laptop, the pictures go to the folder picked with **Choose folder…** (Chrome or Edge, with
+  the page opened from `localhost` or as a file), otherwise to Downloads. The browser also keeps them
+  (thumbnails in the card), so a reload doesn't fetch them again.
+
+From a terminal instead: `curl -X POST <jetson-ip>:8765/api/cmd -d '{"cmd":"snapshot"}'`, and
+`rsync -av --bwlimit=200 <user>@<jetson-ip>:~/skyscan_test_logs/snapshots/ ./snapshots/` to copy them.

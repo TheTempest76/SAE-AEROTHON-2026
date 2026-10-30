@@ -1,4 +1,6 @@
 # Demo mission parameters (map frame, ENU, metres; z = height of base_link above ground).
+# demo_mission target:=sim (default) uses this file as it is; target:=drone merges overrides.drone
+# (bottom of the file) over it, for the real drone. What to change for a field test: JETSON_SETUP.md §12.
 backend: sim                   # sim | mavros
 
 takeoff_alt: 2.0
@@ -54,7 +56,7 @@ search:                        # lawn-mower from the zone corner nearest the dro
   camera_pitch: -75.0          # deg; tilted forward so a red zone is seen before the drone reaches it
   lane_spacing: 8.0            # m, upper bound; with camera_info the spacing comes from the readable strip
   readable_fraction: 0.5       # middle part of the image width where a marker is reliably read at speed
-                               # (measure it on the real GoPro: hover/pass over a printed marker)
+                               # (measure it on the real DJI Osmo: hover/pass over a printed marker)
   lane_overlap: 0.2            # lanes = readable strip x (1 - overlap) apart
   margin: 4.0                  # m inside the geofence, upper bound (capped at half the readable strip)
   speed: 4.0                   # m/s cruise (ArduPilot WPNAV_SPEED caps it: 400 cm/s in SITL)
@@ -108,3 +110,29 @@ delivery:
                                # The drone hovers where the code is at the image centre for that pitch
   line_length: 5.6             # m of line to pay out (more than enough to touch down)
   timeout: 30.0
+
+# Watchdog of the full mission, as the phase runner's (phases.yaml -> safety): any breach -> LAND.
+# /skyscan/mission/abort (the bench console's ABORT) -> LAND too.
+safety:
+  sim:
+    takeoff: auto              # auto: the mission arms and takes off | pilot: the pilot takes off in LOITER,
+                               # switching to GUIDED starts the mission; leaving GUIDED stops it for good
+    autostart: true            # false: wait for /skyscan/mission/start (bench console: Full mission -> Start)
+    max_alt: 8.0               # m above take-off (search 6 m, climb over a corridor 4 m)
+    max_radius: null           # m from take-off; null = farthest delivery_zone corner + radius_margin
+    radius_margin: 10.0        # m
+    mission_timeout: 1200.0    # s from the start (SITL needs ~45 s of it to arm)
+  drone:
+    takeoff: pilot
+    autostart: false
+    max_alt: 8.0               # keep below the Cube's FENCE_ALT_MAX
+    max_radius: null
+    radius_margin: 5.0
+    mission_timeout: 900.0     # set to the round's time limit
+
+# Merged over the values above for a target (nested blocks key by key), like phases.yaml overrides.
+overrides:
+  drone:                       # DJI Osmo, fixed, looking straight down: no gimbal, never sees the level banner
+    search: {camera_pitch: -90.0}  # delivery.refine_pitch null follows it: the drone hovers right above the code
+    exit_corridor:
+      banner: {enabled: false}

@@ -1,4 +1,4 @@
-"""USB (UVC) camera -> ROS, for the real drone (DJI Osmo Action 4 in webcam mode).
+"""USB (UVC) camera -> ROS, for the real drone (DJI Osmo Pro in webcam mode, looking straight down).
 
 Publishes   /skyscan/camera/image_raw     sensor_msgs/Image (rgb8), stamped at capture
             /skyscan/camera/camera_info   sensor_msgs/CameraInfo, only with calibration_file

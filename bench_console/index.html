@@ -116,6 +116,10 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
 #toast div.bad { border-left-color: var(--bad); } #toast div.ok { border-left-color: var(--ok); }
 .muted { color: var(--muted); }
 .mono { font-family: var(--mono); }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-top: 10px; }
+.thumbs a { display: block; position: relative; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--panel-2); }
+.thumbs img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.thumbs span { position: absolute; left: 0; right: 0; bottom: 0; font: 10px var(--mono); padding: 1px 4px; background: color-mix(in srgb, var(--panel) 80%, transparent); }
 </style>
 </head>
 <body>
@@ -129,7 +133,7 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
   </div>
   <div class="spacer"></div>
   <button id="themeBtn" title="Toggle light / dark">Theme</button>
-  <button class="danger" id="abort" title="/skyscan/phase/abort → LAND">ABORT</button>
+  <button class="danger" id="abort" title="/skyscan/phase/abort and /skyscan/mission/abort → LAND">ABORT</button>
 </header>
 
 <main>
@@ -217,6 +221,16 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
       <h2>Last result</h2>
       <div id="lastResult" class="empty">No result yet.</div>
     </section>
+    <section class="card">
+      <h2>Full mission <span class="age" id="msnState"><span class="badge">not seen</span></span></h2>
+      <div class="muted" style="font-size:13px">demo_mission, started on the Jetson. With <span class="mono">autostart: false</span> it waits for Start;
+        in pilot mode it starts when the pilot switches to GUIDED. Its watchdog lands it on a limit breach.</div>
+      <div class="banner" id="msnBanner"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="msnStart" title="/skyscan/mission/start">Start</button>
+        <button id="msnAbort" title="/skyscan/mission/abort → LAND">Abort mission</button>
+      </div>
+    </section>
   </div>
 
   <!-- ───────────── bench actuators ───────────── -->
@@ -252,6 +266,27 @@ pre.json { margin: 0; max-height: 300px; overflow: auto; font: 12px var(--mono);
         <button id="bagStart">Start recording</button><button id="bagStop">Stop</button>
       </div>
       <div class="muted mono" id="bagOut" style="font-size:12px;margin-top:6px;overflow-wrap:anywhere"></div>
+    </section>
+    <section class="card">
+      <h2><span class="dot" id="snapDot"></span>Snapshots<span class="age" id="snapState"><span class="badge">idle</span></span></h2>
+      <div class="row">
+        <button class="primary" id="snapTake" title="save the next camera frame on the Jetson">Take picture</button>
+        <span class="grow"></span>
+        <label for="snapRate">Send at</label>
+        <select id="snapRate"><option value="50000">50 kB/s</option><option value="200000" selected>200 kB/s</option>
+          <option value="1000000">1 MB/s</option><option value="0">link speed</option></select>
+      </div>
+      <dl class="kv" style="margin-top:8px">
+        <dt>on the Jetson</dt><dd id="snapRemote">–</dd>
+        <dt>on this laptop</dt><dd id="snapLocal">–</dd>
+        <dt>transfer</dt><dd id="snapRx">–</dd>
+        <dt>saved to</dt><dd id="snapDest">–</dd>
+      </dl>
+      <div class="row" style="margin-top:8px">
+        <button id="snapFolder">Choose folder…</button>
+        <label><input type="checkbox" id="snapAuto" checked> else save to Downloads</label>
+      </div>
+      <div class="thumbs" id="snapThumbs"></div>
     </section>
     <section class="card">
       <h2>Session</h2>
@@ -347,7 +382,7 @@ function connect() {
   if (es) es.close();
   setLink("warn", "connecting…");
   es = new EventSource(base + "/events");
-  es.onopen = () => { clearLog("con"); clearLog("ros"); clearLog("acks"); setLink("ok", "connected"); loadInfo(); loadResults(); };
+  es.onopen = () => { clearLog("con"); clearLog("ros"); clearLog("acks"); setLink("ok", "connected"); loadInfo(); loadResults(); loadSnaps(); };
   es.onerror = () => setLink("bad", "reconnecting…");
   es.addEventListener("telemetry", (e) => onTelemetry(JSON.parse(e.data)));
   es.addEventListener("console", (e) => onConsole(JSON.parse(e.data)));
@@ -356,6 +391,7 @@ function connect() {
   es.addEventListener("result", (e) => onResult(JSON.parse(e.data)));
   es.addEventListener("phase_marker", (e) => onPhaseMarker(JSON.parse(e.data)));
   es.addEventListener("proc", (e) => onProc(JSON.parse(e.data)));
+  es.addEventListener("snapshot", (e) => { const f = JSON.parse(e.data); if (!SNAP.remote.some((r) => r.name === f.name)) SNAP.remote.push(f); renderSnaps(); });
 }
 function onPhaseMarker(d) {
   $("phaseMk").textContent = d.text;
@@ -549,8 +585,9 @@ function saveLog(key) {
   const txt = LOGS[key].map((r) => `${new Date(r.t * 1000).toISOString()} ${r.lvlName || ""} ${r.name ? "[" + r.name + "] " : ""}${r.text}`).join("\n");
   download(`bench_${key}_${new Date().toISOString().replace(/[:.]/g, "-")}.log`, txt, "text/plain");
 }
-function download(name, text, type) {
-  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+function download(name, text, type) { downloadBlob(name, new Blob([text], { type })); }
+function downloadBlob(name, blob) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function onConsole(c) {
@@ -558,7 +595,7 @@ function onConsole(c) {
   addLog("con", { t: c.t, text: (c.src === "bag" ? "[bag] " : "") + c.line, cls });
 }
 const LV = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40, FATAL: 50 };
-function onRosout(r) { addLog("ros", { t: r.t, name: r.name, text: r.msg, lvl: LV[r.level] ?? 20, lvlName: r.level, cls: r.level }); }
+function onRosout(r) { if (r.name === "skyscan_demo_mission") onMissionLog(r.msg); addLog("ros", { t: r.t, name: r.name, text: r.msg, lvl: LV[r.level] ?? 20, lvlName: r.level, cls: r.level }); }
 function onAck(a) { addLog("acks", { t: a.t, text: `${a.ok ? "✓" : "✗"} ${a.cmd}: ${a.message}`, cls: a.ok ? "okline" : "failline" }); }
 
 // ───────────────────────── phases / params
@@ -643,6 +680,157 @@ async function copy(text) {
   catch { prompt("Copy this row:", text); }
 }
 
+// ───────────────────────── full mission (status from demo_mission's log lines)
+function msnStatus(cls, badgeText, text) {
+  $("msnState").innerHTML = badge(badgeText, cls);
+  const b = $("msnBanner"); b.className = "banner show " + cls; b.textContent = text;
+}
+function onMissionLog(m) {
+  if (/^ready: /.test(m)) { msnStatus("warn", "waiting", "Ready: press Start to begin the mission."); $("msnStart").classList.add("pulse"); return; }
+  if (/^PILOT:/.test(m)) msnStatus("warn", "waiting", "Waiting for the pilot: take off in LOITER, climb > 1 m, switch to GUIDED.");
+  else if (/^=== mission on/.test(m)) msnStatus("info", "running", m.replace(/===/g, "").trim());
+  else if (/^\d\/6 /.test(m)) msnStatus("info", "running", m);
+  else if (/^ABORT:|mission stopped/.test(m)) msnStatus("bad", "ABORT", m.replace(/===/g, "").trim());
+  else if (/^mission complete/.test(m)) msnStatus("ok", "complete", "Mission complete.");
+  else return;
+  $("msnStart").classList.remove("pulse");
+}
+
+// ───────────────────────── snapshots: saved on the Jetson, fetched here in pieces at the rate the link allows
+// Received pictures are kept in IndexedDB (they survive a reload) and written to the chosen folder, or to Downloads.
+const idb = (() => {
+  let dbp = null;
+  const open = () => dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open("skyscan_bench", 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("snaps", { keyPath: "key" }); r.result.createObjectStore("kv"); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const run = async (store, mode, fn) => { const db = await open(); return new Promise((res, rej) => {
+    const q = fn(db.transaction(store, mode).objectStore(store)); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); };
+  return { all: (s) => run(s, "readonly", (o) => o.getAll()), get: (s, k) => run(s, "readonly", (o) => o.get(k)),
+           put: (s, v, k) => run(s, "readwrite", (o) => k === undefined ? o.put(v) : o.put(v, k)) };
+})();
+const SNAP = { remote: [], local: new Map(), cur: null, chunk: 64e3, rate: 0, backoff: 0, state: "", dir: null, urls: new Map() };
+const snapKey = (name) => `${base}|${name}`;
+const fmtBytes = (b) => b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e3).toFixed(0)} kB`;
+const linkUp = () => es && es.readyState === 1 && Date.now() - lastTele < 2500 && navigator.onLine !== false;
+
+async function loadSnaps() {
+  try { SNAP.remote = await api("/api/snapshots"); } catch { return; }
+  renderSnaps();
+}
+async function snapStep() {
+  if (!base || !linkUp()) { SNAP.state = base ? "waiting for the link" : ""; return 1000; }
+  const f = SNAP.remote.find((r) => !SNAP.local.get(snapKey(r.name)));
+  if (!f) { SNAP.cur = null; SNAP.state = ""; return 1000; }
+  if (SNAP.cur?.name !== f.name) SNAP.cur = { name: f.name, size: f.size, meta: f.meta, parts: [], have: 0 };
+  const c = SNAP.cur, cap = +$("snapRate").value;
+  const len = Math.round(cap ? Math.min(SNAP.chunk, Math.max(16e3, cap)) : SNAP.chunk), t0 = performance.now();
+  try {
+    const r = await fetch(`${base}/api/snapshots/${encodeURIComponent(c.name)}?offset=${c.have}&length=${len}`,
+                          { cache: "no-store", signal: AbortSignal.timeout(20000) });
+    if (r.status === 404) { SNAP.remote = SNAP.remote.filter((x) => x.name !== c.name); SNAP.cur = null; return 0; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const buf = await r.arrayBuffer(), dt = Math.max(1e-3, (performance.now() - t0) / 1000);
+    c.parts.push(buf); c.have += buf.byteLength;
+    SNAP.rate = SNAP.rate ? 0.7 * SNAP.rate + 0.3 * buf.byteLength / dt : buf.byteLength / dt;
+    SNAP.chunk = Math.min(1e6, Math.max(16e3, SNAP.chunk * (dt < 0.5 ? 1.5 : dt > 2 ? 0.5 : 1)));  // ~1 s per request
+    SNAP.backoff = 0; SNAP.state = "receiving";
+    if (c.have >= c.size || !buf.byteLength) await snapDone(c);
+    return cap ? Math.max(0, 1000 * (buf.byteLength / cap - dt)) : 0;
+  } catch (e) {  // link dropped or too slow: smaller pieces, wait longer each time (1, 2, 4 … 30 s)
+    SNAP.backoff = Math.min(30, Math.max(1, SNAP.backoff * 2)); SNAP.chunk = Math.max(16e3, SNAP.chunk / 2);
+    SNAP.state = `link trouble (${e.name === "TimeoutError" ? "timeout" : e.message}), retry in ${SNAP.backoff} s`;
+    return SNAP.backoff * 1000;
+  }
+}
+async function snapDone(c) {
+  SNAP.cur = null;
+  const rec = { key: snapKey(c.name), name: c.name, size: c.have, meta: c.meta || {}, blob: new Blob(c.parts, { type: "image/jpeg" }), saved: "" };
+  rec.saved = await snapSave(rec);
+  SNAP.local.set(rec.key, rec);
+  try { await idb.put("snaps", rec); } catch {}
+  toast(`Picture received: ${c.name}${rec.saved ? " → " + rec.saved : ""}`, "ok");
+}
+async function writeFile(dir, name, data) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(data); await w.close();
+}
+async function snapSave(rec) {
+  if (SNAP.dir) {
+    try {
+      if ((await SNAP.dir.queryPermission({ mode: "readwrite" })) === "granted") {
+        await writeFile(SNAP.dir, rec.name, rec.blob);
+        await writeFile(SNAP.dir, rec.name.replace(/\.jpg$/, ".json"), JSON.stringify(rec.meta, null, 2));
+        return SNAP.dir.name + "/";
+      }
+    } catch (e) { toast(`could not write to the folder: ${e.message}`, "bad"); }
+  }
+  if ($("snapAuto").checked) { downloadBlob(rec.name, rec.blob); return "Downloads"; }
+  return "";
+}
+async function snapFolder() {
+  try {
+    if (SNAP.dir && (await SNAP.dir.queryPermission({ mode: "readwrite" })) !== "granted") {
+      if ((await SNAP.dir.requestPermission({ mode: "readwrite" })) !== "granted") return;
+    } else {
+      SNAP.dir = await window.showDirectoryPicker({ id: "skyscan-snapshots", mode: "readwrite" });
+      try { await idb.put("kv", SNAP.dir, "snapDir"); } catch {}
+    }
+  } catch (e) { if (e.name !== "AbortError") toast(`folder: ${e.message}`, "bad"); return; }
+  for (const rec of SNAP.local.values()) {  // write what arrived before the folder was chosen
+    if (rec.key.startsWith(base + "|") && !rec.saved.endsWith("/")) {
+      rec.saved = await snapSave({ ...rec, saved: "" }) || rec.saved;
+      try { await idb.put("snaps", rec); } catch {}
+    }
+  }
+  renderSnaps();
+}
+async function renderSnapDest() {
+  if (!window.showDirectoryPicker) {
+    $("snapFolder").style.display = "none";
+    $("snapDest").textContent = $("snapAuto").checked ? "Downloads (a folder needs Chrome/Edge with the page on localhost or opened as a file)" : "this browser only";
+    return;
+  }
+  const ok = SNAP.dir && (await SNAP.dir.queryPermission({ mode: "readwrite" }).catch(() => "")) === "granted";
+  $("snapFolder").textContent = SNAP.dir && !ok ? `Allow ${SNAP.dir.name}/ again` : "Choose folder…";
+  $("snapDest").textContent = ok ? SNAP.dir.name + "/" : $("snapAuto").checked ? "Downloads" : "this browser only";
+}
+function renderSnaps() {
+  const mine = [...SNAP.local.values()].filter((r) => r.key.startsWith(base + "|")).sort((a, b) => (a.name < b.name ? 1 : -1));
+  const todo = SNAP.remote.filter((r) => !SNAP.local.get(snapKey(r.name)));
+  $("snapRemote").textContent = base ? String(SNAP.remote.length) : "–";
+  $("snapLocal").textContent = `${mine.length}` + (todo.length ? ` (${todo.length} to fetch, ${fmtBytes(todo.reduce((s, r) => s + r.size - (r.name === SNAP.cur?.name ? SNAP.cur.have : 0), 0))})` : "");
+  const c = SNAP.cur;
+  $("snapRx").textContent = c ? `${c.name} ${Math.floor(100 * c.have / c.size)} % · ${fmtBytes(SNAP.rate)}/s` : SNAP.state || (todo.length ? "–" : "all received");
+  const cls = SNAP.state.startsWith("link") || SNAP.state.startsWith("waiting") ? "warn" : c ? "info" : "";
+  $("snapState").innerHTML = badge(c ? "receiving" : todo.length ? (cls ? "paused" : "queued") : "idle", cls);
+  $("snapDot").className = "dot " + (!base ? "" : cls === "warn" ? "warn" : "ok");
+  const shown = mine.slice(0, 12);
+  $("snapThumbs").innerHTML = shown.map((r) => {
+    if (!SNAP.urls.has(r.key)) SNAP.urls.set(r.key, URL.createObjectURL(r.blob));
+    const p = r.meta.pose, when = r.meta.t ? new Date(r.meta.t * 1000).toLocaleTimeString([], { hour12: false }) : r.name;
+    const title = `${r.name} · ${fmtBytes(r.size)}${p ? ` · x ${fmt(p[0], 1)} y ${fmt(p[1], 1)} z ${fmt(p[2], 1)}` : ""}${r.saved ? " · saved to " + r.saved : ""}`;
+    return `<a href="${SNAP.urls.get(r.key)}" target="_blank" download="${esc(r.name)}" title="${esc(title)}"><img src="${SNAP.urls.get(r.key)}" alt="${esc(r.name)}"><span>${esc(when)}</span></a>`;
+  }).join("");
+  renderSnapDest();
+}
+async function snapLoop() {
+  for (;;) {
+    let wait = 1000;
+    try { wait = await snapStep(); } catch (e) { SNAP.state = e.message; }
+    renderSnaps();
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+async function snapInit() {
+  try {
+    for (const rec of await idb.all("snaps")) SNAP.local.set(rec.key, rec);
+    SNAP.dir = (await idb.get("kv", "snapDir")) || null;
+  } catch {}  // no IndexedDB (private window): pictures are kept for this page only
+  renderSnaps(); snapLoop();
+  setInterval(() => { if (linkUp()) loadSnaps(); }, 15000);
+}
+
 // ───────────────────────── wiring
 $("host").value = defaultHost();
 $("connect").onclick = connect;
@@ -653,7 +841,15 @@ $("themeBtn").onclick = () => {
 };
 if (store.get("benchTheme", "")) document.documentElement.dataset.theme = store.get("benchTheme", "");
 
-$("abort").onclick = () => cmd("phase_abort");
+$("abort").onclick = () => cmd("abort");
+$("msnStart").onclick = () => cmd("mission_start");
+$("msnAbort").onclick = () => cmd("mission_abort");
+$("snapTake").onclick = async () => { $("snapTake").disabled = true; await cmd("snapshot"); $("snapTake").disabled = false; };
+$("snapFolder").onclick = snapFolder;
+$("snapAuto").onchange = () => { store.set("benchSnapAuto", $("snapAuto").checked ? "1" : "0"); renderSnapDest(); };
+$("snapRate").onchange = () => store.set("benchSnapRate", $("snapRate").value);
+$("snapAuto").checked = store.get("benchSnapAuto", "1") === "1";
+$("snapRate").value = store.get("benchSnapRate", "200000");
 $("phase").onchange = renderParams; $("target").onchange = renderParams;
 $("resetParams").onclick = renderParams;
 $("bench").onchange = () => {
@@ -704,7 +900,7 @@ $("resBody").onclick = (e) => { const tr = e.target.closest("tr[data-file]"); if
 $("copyRow").onclick = () => curRecord && copy(testLogRow(curRecord.rec));
 $("saveJson").onclick = () => curRecord && download(curRecord.file, JSON.stringify(curRecord.rec, null, 2), "application/json");
 window.addEventListener("resize", drawZ);
-gLabel(); renderProc({ running: false, exit: null }); renderBag({ running: false });
+gLabel(); renderProc({ running: false, exit: null }); renderBag({ running: false }); snapInit();
 
 if ($("host").value) connect();
 </script>

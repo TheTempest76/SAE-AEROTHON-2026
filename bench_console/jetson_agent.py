@@ -6,7 +6,8 @@
     python3 bench_console/jetson_agent.py                  # --port 8765 --bind 0.0.0.0
     # laptop: open http://<jetson-ip>:8765 in a browser
 
-Standard library + rclpy only (no pip installs), so it runs on a stock Jetson image.
+Standard library + rclpy only (no pip installs), so it runs on a stock Jetson image. Snapshots also
+need OpenCV (python3-opencv, part of the Jetson setup) to write JPEGs.
 
 HTTP API (everything the UI does goes through here, so it can be scripted with curl too):
     GET  /                        the UI (index.html next to this file)
@@ -15,6 +16,9 @@ HTTP API (everything the UI does goes through here, so it can be scripted with c
     GET  /api/info                phases, their merged drone/sim parameters, safety blocks
     GET  /api/results             phase result records in log_dir, newest first
     GET  /api/results/<file>      one record
+    GET  /api/snapshots           pictures in log_dir/snapshots, oldest first: name, size, t, meta
+    GET  /api/snapshots/<file>    one picture (.jpg) or its metadata (.json); ?offset=&length= gives
+                                  that byte range only, so a slow or dropping link fetches it in pieces
     POST /api/cmd                 {"cmd": ..., ...} -> {"ok": bool, "message": str}
 
 Commands:
@@ -24,6 +28,10 @@ Commands:
     phase_stop   SIGINT the running launch (SIGTERM after 10 s)
     phase_start  /skyscan/phase/start   (std_srvs/Trigger)
     phase_abort  /skyscan/phase/abort   (std_srvs/Trigger -> LAND)
+    mission_start / mission_abort       /skyscan/mission/start, /skyscan/mission/abort (demo_mission)
+    abort        both aborts: whichever of a phase and the mission is running lands
+    snapshot     the next /skyscan/camera/image_raw frame -> log_dir/snapshots/snap_<time>.jpg (+ .json
+                 with pose and FC state); the browser then fetches it at the rate the link allows
     gimbal       {pitch, yaw}           /skyscan/gimbal/cmd
     winch_length {length}               /skyscan/winch/cmd_length
     winch_release                       /skyscan/winch/release
@@ -45,7 +53,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import rclpy
 import yaml
@@ -54,7 +62,7 @@ from rcl_interfaces.msg import Log
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CameraInfo, Range
+from sensor_msgs.msg import CameraInfo, Image, Range
 from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
 
@@ -196,7 +204,10 @@ class Agent(Node):
         self.pub_gimbal = self.create_publisher(Vector3, "/skyscan/gimbal/cmd", 10)
         self.pub_winch = self.create_publisher(Float32, "/skyscan/winch/cmd_length", 10)
         self.triggers = {n: self.create_client(Trigger, n) for n in
-                         ("/skyscan/phase/start", "/skyscan/phase/abort", "/skyscan/winch/release")}
+                         ("/skyscan/phase/start", "/skyscan/phase/abort", "/skyscan/mission/start",
+                          "/skyscan/mission/abort", "/skyscan/winch/release")}
+        self.snap_dir = log_dir / "snapshots"
+        self.snap_lock = threading.Lock()
         self.create_timer(2.0, self._discover_ranges)
         self.create_timer(0.2, self._telemetry)
 
@@ -278,6 +289,58 @@ class Agent(Node):
         r = fut.result()
         return r.success, r.message
 
+    def snapshot(self, timeout=3.0):
+        """Save the next camera frame as a JPEG with its pose. Subscribes only for that one frame: a
+        standing subscription would copy every HD frame into this process."""
+        import cv2
+        import numpy as np
+        with self.snap_lock:
+            got, ev = [], threading.Event()
+
+            def cb(m):
+                if not got:
+                    got.append(m)
+                    ev.set()
+            sub = self.create_subscription(Image, "/skyscan/camera/image_raw", cb,
+                                           QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+            try:
+                if not ev.wait(timeout):
+                    return False, f"no image on /skyscan/camera/image_raw in {timeout:.0f} s (is the camera running?)"
+            finally:
+                self.destroy_subscription(sub)
+            m, t = got[0], time.time()
+            ch = {"rgb8": 3, "bgr8": 3, "rgba8": 4, "bgra8": 4, "mono8": 1}.get(m.encoding)
+            if ch is None:
+                return False, f"unsupported image encoding {m.encoding}"
+            img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:, :m.width * ch].reshape(m.height, m.width, ch)
+            conv = {"rgb8": cv2.COLOR_RGB2BGR, "rgba8": cv2.COLOR_RGBA2BGR, "bgra8": cv2.COLOR_BGRA2BGR}.get(m.encoding)
+            ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(img, conv) if conv else img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            if not ok:
+                return False, "JPEG encoding failed"
+            self.snap_dir.mkdir(parents=True, exist_ok=True)
+            name = f"snap_{datetime.datetime.fromtimestamp(t):%Y%m%d_%H%M%S_%f}"[:-3]
+            meta = {"t": t, "stamp": m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, "width": m.width,
+                    "height": m.height, "pose": self.pose, "pose_age": round(t - self.pose_rx, 2) if self.pose_rx else None,
+                    "fc": self.fc}
+            (self.snap_dir / f"{name}.json").write_text(json.dumps(meta, default=float))
+            part = self.snap_dir / f"{name}.jpg.part"
+            part.write_bytes(jpg.tobytes())
+            part.rename(self.snap_dir / f"{name}.jpg")  # listed only once complete
+        entry = self._snap_entry(self.snap_dir / f"{name}.jpg")
+        self.hub.emit("snapshot", entry, keep=False)
+        return True, f"saved {name}.jpg ({entry['size'] / 1e3:.0f} kB, {m.width}x{m.height})"
+
+    def _snap_entry(self, f):
+        meta = f.with_suffix(".json")
+        try:
+            meta = json.loads(meta.read_text()) if meta.exists() else {}
+        except ValueError:
+            meta = {}
+        return {"name": f.name, "size": f.stat().st_size, "t": meta.get("t", f.stat().st_mtime), "meta": meta}
+
+    def snapshots(self):
+        return [self._snap_entry(f) for f in sorted(self.snap_dir.glob("snap_*.jpg"))] if self.snap_dir.exists() else []
+
     def launch_phase(self, a):
         phase, target = a["phase"], a.get("target", "drone")
         cmd = ["ros2", "launch", "skyscan_phases", "phase.launch.py", f"phase:={phase}", f"target:={target}",
@@ -308,6 +371,16 @@ class Agent(Node):
             return self.trigger("/skyscan/phase/start")
         if c == "phase_abort":
             return self.trigger("/skyscan/phase/abort")
+        if c == "mission_start":
+            return self.trigger("/skyscan/mission/start")
+        if c == "mission_abort":
+            return self.trigger("/skyscan/mission/abort")
+        if c == "abort":  # the header button: land whatever is flying
+            res = [(n, *self.trigger(f"/skyscan/{n}/abort", timeout=3.0)) for n in ("phase", "mission")]
+            hit = [f"{n}: {msg}" for n, ok, msg in res if ok]
+            return (True, "; ".join(hit)) if hit else (False, "nothing to abort (no phase or mission running)")
+        if c == "snapshot":
+            return self.snapshot()
         if c == "gimbal":
             self.pub_gimbal.publish(Vector3(x=0.0, y=float(a.get("pitch", 0.0)), z=float(a.get("yaw", 0.0))))
             return True, f"gimbal pitch {a.get('pitch', 0)} yaw {a.get('yaw', 0)}"
@@ -363,6 +436,7 @@ def make_handler(agent, hub):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Expose-Headers", "X-Total-Size")
 
         def _send(self, code, body, ctype="application/json"):
             data = body if isinstance(body, bytes) else json.dumps(body, default=float).encode()
@@ -397,6 +471,10 @@ def make_handler(agent, hub):
                     if f.suffix == ".json" and f.exists():
                         return self._send(200, f.read_bytes())
                     return self._send(404, {"error": "no such record"})
+                if path == "/api/snapshots":
+                    return self._send(200, agent.snapshots())
+                if path.startswith("/api/snapshots/"):
+                    return self._snapshot_file(Path(unquote(path.rsplit("/", 1)[1])).name)
                 self._send(404, {"error": "not found"})
             except (BrokenPipeError, ConnectionResetError):
                 pass
@@ -413,6 +491,24 @@ def make_handler(agent, hub):
                 ok, msg, a = False, f"{type(e).__name__}: {e}", locals().get("a", {})
             hub.emit("ack", {"t": time.time(), "cmd": a.get("cmd") if isinstance(a, dict) else None, "ok": ok, "message": msg})
             self._send(200, {"ok": ok, "message": msg})
+
+        def _snapshot_file(self, name):
+            f = agent.snap_dir / name
+            if f.suffix not in (".jpg", ".json") or not f.exists():
+                return self._send(404, {"error": "no such snapshot"})
+            data = f.read_bytes()
+            q = parse_qs(urlparse(self.path).query)
+            if "offset" in q:
+                off = max(0, int(q["offset"][0]))
+                data = data[off:off + int(q.get("length", [len(data)])[0])]
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "image/jpeg" if f.suffix == ".jpg" else "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Total-Size", str(f.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
 
         def _events(self):
             self.send_response(200)

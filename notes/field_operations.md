@@ -52,7 +52,7 @@ Everything in `mission.yaml` is in the **map frame**:
 | `scan.fallback_key` | pattern to search for if Target A can't be read reliably | e.g. `"4X4_50:23"`: only if you know it |
 | `exit_corridor.expected`, `approach_heading` | rough field-side mouth of the exit corridor, direction into it from the field | `expected` in the same frame as `delivery_zone`; within a few metres is enough, the camera finds the blue cloth |
 | `exit_corridor.width, length` | corridor size (rules: 11.5 ft × 22 ft) | from the rules. Board positions are **not** needed: the range sensors map them in flight |
-| `exit_corridor.banner` | the blue banner over the mouth, looked at level while entering | `width` = banner width. **Set `enabled: false` on a drone whose camera only looks down**: it cannot see the banner (the drone then enters by the cloth alone) |
+| `exit_corridor.banner` | the blue banner over the mouth, looked at level while entering | `width` = banner width. Off on the real drone (`overrides.drone`, applied by `target:=drone`): the fixed down-looking camera cannot see it, so the drone enters by the cloth alone |
 | `no_fly` | measured red zones (optional) | centre + size, **always metres**, or leave `[]`: the camera avoids red it sees |
 | (landing) | the mission lands at map `[0, 0]` | that is the take-off pad by definition |
 
@@ -151,8 +151,7 @@ It waits for **Start** in the console (`autostart: false`), so nothing spins up 
 
 ### 4b. The full mission (`demo_mission`)
 
-There is no launch file or console button for it on the real drone yet. It can be started by hand
-on the Jetson:
+There is no launch file for it on the real drone yet. Start it by hand on the Jetson:
 
 ```bash
 # T1: bring-up (bridge, camera, camera pose); wait for "heartbeat from system 1"
@@ -160,14 +159,24 @@ ros2 launch skyscan_mission drone.launch.py camera_calibration:=$HOME/osmo.yaml
 # T2, T3: detectors (the phase launch normally starts these)
 ros2 run skyscan_mission marker_detector
 ros2 run skyscan_mission zone_detector
-# T4: the mission. ARMS AND TAKES OFF IMMEDIATELY, no start button
-ros2 run skyscan_mission demo_mission
+# T4: the mission, real-drone settings
+ros2 run skyscan_mission demo_mission --ros-args -p target:=drone
 ```
 
-**Don't do this yet.** As soon as it starts it arms, takes off and flies the whole
-script. It has no start gate, no watchdog and no pilot-mode handling, and the console's ABORT
-does not reach it. See section 7 for what is missing. Also, the real drone's camera is fixed
-straight down, so set `search.camera_pitch: -90.0` (the sim's gimbal tilts it to −75°).
+`target:=drone` uses `mission.yaml → safety.drone` and merges `overrides.drone`:
+
+* **Pilot take-off.** The log says `PILOT: arm and take off in LOITER ...`. The pilot takes off in
+  LOITER, climbs above 1 m and switches to **GUIDED**: the mission starts then. (`-p takeoff:=auto`
+  arms and takes off by itself instead, after **Start** in the console's Full mission card.)
+* **Watchdog** (every 0.1 s): above `max_alt` (8 m), farther than `max_radius` from take-off
+  (default: the farthest geofence corner + 5 m), longer than `mission_timeout` (900 s), or no pose
+  for 1 s → LAND. Switching out of GUIDED stops the mission for good. Switching back does **not**
+  resume it.
+* **ABORT** in the console header lands it (`/skyscan/mission/abort`).
+* **Camera**: `search.camera_pitch: -90` and the banner look off, for the fixed straight-down DJI Osmo.
+
+Fly it only after the phases pass (`JETSON_SETUP.md` §8). Without `target:=drone` it uses the sim
+settings: auto take-off as soon as it starts, and a −75° camera.
 
 ---
 
@@ -178,8 +187,8 @@ straight down, so set `search.camera_pitch: -90.0` (the sim's gimbal tilts it to
 | 1 | **RC mode switch → LOITER** (or LAND) | ArduPilot stops listening to the Jetson immediately. The pilot has the drone. In a phase, the runner sees the mode change, stops its setpoints and does **not** send LAND, so it won't fight you | everything, even if the Jetson hangs |
 | 2 | **RC motor emergency stop** (`RCx_OPTION = 31`, set up in QGC) | motors off, so the drone **falls**. Only for "about to hit someone" | everything |
 | 3 | **ArduPilot failsafes and fence** (RC loss, battery, EKF, `FENCE_*`) | RTL or LAND, set on the Cube | everything |
-| 4 | **Console ABORT** (red, top right) | calls `/skyscan/phase/abort`: the runner stops setpoints and switches to **LAND** | phase tests only |
-| 5 | **Runner watchdog** (automatic) | LAND when altitude > `max_alt`, distance > `max_radius`, time > `phase_timeout`, or no pose for 1 s | phase tests only |
+| 4 | **Console ABORT** (red, top right) | calls `/skyscan/phase/abort` and `/skyscan/mission/abort`: setpoints stop and the drone switches to **LAND** | phase tests and the full mission |
+| 5 | **Watchdog** (automatic) | LAND when altitude > `max_alt`, distance > `max_radius`, time > `phase_timeout` / `mission_timeout`, or no pose for 1 s | phase tests and the full mission |
 | 6 | Ctrl-C / **Stop process** | the program stops sending targets. ArduPilot stays in GUIDED and **holds the last target (hovers)**. It does not land, so follow with #1 | anything started from the Jetson |
 
 Before any flight: the pilot has the RC in hand with the mode switch set up (LOITER / GUIDED /
@@ -214,7 +223,7 @@ bench_console/run_local.sh                     # terminal 2: the agent in the ba
 
 | Card | Use it to |
 |---|---|
-| **Header** | link status, **ABORT** (phase tests: LAND), theme |
+| **Header** | link status, **ABORT** (phase test and full mission: LAND), theme |
 | **Flight controller / Pose** | armed, mode, EKF ok, height above ground; position and a 60 s altitude trace. Dots: green = fresh, amber = slow, red = stale |
 | **Camera, markers & zones** | camera rate, last ArUco patterns read (with pixels per cell: under ~3 is too small to trust) and where they are on the map, the pattern a phase read, last red/blue blobs. Hold a printed marker or a red sheet under the drone to check the detectors |
 | **Range sensors** | one bar per `/skyscan/range/*`. Walk a board towards each sensor and watch it shorten. This is what the corridor flight relies on |
@@ -222,6 +231,8 @@ bench_console/run_local.sh                     # terminal 2: the agent in the ba
 | **Parameters** | the phase's numbers for this target. Edits apply to this launch only and are saved in the result |
 | **Gimbal / Winch** | send a gimbal angle (sim; the real camera is fixed); set the winch line length, **Reel in**, **Release…** (asks first) |
 | **Bag recording** | record a ros2 bag without running a phase |
+| **Full mission** | `demo_mission`'s step and state; **Start** (when it waits for it), **Abort mission** |
+| **Snapshots** | **Take picture**: the next camera frame is saved on the Jetson (`~/skyscan_test_logs/snapshots/`, with the pose) and then sent to the laptop in pieces, at the rate you pick, pausing and resuming when the link drops |
 | **Logs** | phase console, ROS log (filter by level and text), command acks, **Results** (every run's JSON, **Copy TEST_LOG.md row**) |
 
 ### Phase test options
@@ -250,14 +261,14 @@ The order of the phases and their pass gates are in `src/skyscan_phases/README.m
 
 ## 7. Missing before the full mission flies on the real drone
 
+Done: start gate, abort service, watchdog, pilot takeover and the camera settings (section 4b), and
+a **Full mission** card in the console (Start, Abort, current step).
+
 | Missing | Why it matters | Fix (not built yet) |
 |---|---|---|
 | A mission launch for the drone | today it is 4 terminals by hand (4b) | `mission_drone.launch.py`: bring-up + detectors + mission, `use_sim_time: false` |
-| Start gate | `demo_mission` arms and takes off the moment it starts | wait for `/skyscan/mission/start` (or pilot take-off + GUIDED, like the phases) |
-| Abort service and watchdog | console ABORT only reaches phase tests. Nothing lands the mission on an altitude, fence or pose breach | reuse the runner's watchdog: `/skyscan/mission/abort` → LAND, limits from the geofence |
-| Pilot takeover | the mission keeps running in its head after a flip to LOITER (harmless, because ArduPilot ignores it, but flipping back to GUIDED resumes it mid-script) | stop the mission on any mode change away from GUIDED |
-| Console support | no "Mission" card: no geofence entry, Start or Abort for the mission | a Mission card: corners (GPS), Start, Abort, step and status |
-| Fixed camera | the search assumes a −75° gimbal | set `search.camera_pitch: -90` on the drone (section 4b) |
+| Geofence entry in the console | the corners are typed into `mission.yaml` on the Jetson | corners (GPS) in the Full mission card |
+| Range-sensor and winch drivers | the corridor and the drop need them (`JETSON_SETUP.md` §9) | driver nodes on the topic contracts |
 
-Until these exist, fly the real drone **phase by phase** from the console (4a). The full mission
-runs in the simulator (`ros2 launch skyscan_mission demo.launch.py`).
+Fly the real drone **phase by phase** from the console (4a) before the full mission. The full mission
+runs in the simulator with `ros2 launch skyscan_mission demo.launch.py`.

@@ -30,7 +30,7 @@ header. The address is remembered, and `?host=<ip>:8765` works too.
 
 | Area | Shows / does |
 |---|---|
-| Header | Link status, **ABORT** (`/skyscan/phase/abort` → LAND), light/dark toggle |
+| Header | Link status, **ABORT** (`/skyscan/phase/abort` and `/skyscan/mission/abort` → LAND: whichever is running), light/dark toggle |
 | Flight controller, Pose | `/skyscan/fc/state` (armed, mode, EKF, AGL), `/mavros/local_position/pose` + a 60 s altitude trace. The dots go green / amber / red with message age |
 | Camera, markers & zones | `camera_info` rate, last `/skyscan/perception/markers` patterns (`4X4_50:23`, with pixels per cell: under ~3 is too small to trust) and their map position, the pattern a phase read (`/skyscan/phase/marker`, also as a pop-up), last `/skyscan/perception/zones` red / blue blobs (area, map centre) |
 | Range sensors | Every `/skyscan/range/*` topic, discovered automatically, as a bar. Use it for the p5 "walk the drone at a wall" check |
@@ -38,10 +38,27 @@ header. The address is remembered, and `?host=<ip>:8765` works too.
 | Parameters | The phase's merged parameters for the target, editable. Edited values go into a copy of phases.yaml (`log_dir/.bench_*.yaml`) as `overrides.<target>.<phase>`. They also end up in the result JSON. The **bench (fly: false)** box sets `fly` for p3 / p6 |
 | Gimbal, Winch | `/skyscan/gimbal/cmd` pitch/yaw with presets, `/skyscan/winch/cmd_length`, `/skyscan/winch/release` (asks first), `/skyscan/winch/state` |
 | Bag recording | A free-standing `ros2 bag record` of the same topics `phase.launch.py record:=true` records |
+| Full mission | `demo_mission`'s state from its log (waiting / running step n/6 / ABORT / complete), **Start** (`/skyscan/mission/start`, pulses when the mission waits for it), **Abort mission** |
+| Snapshots | **Take picture** saves the next `/skyscan/camera/image_raw` frame on the Jetson as `log_dir/snapshots/snap_<time>.jpg`, with a `.json` of the pose and FC state. The page then fetches every picture it does not have yet, in pieces (see below) |
 | Logs | Phase console (the launch's stdout), ROS log (`/rosout` with level and text filter), command acks, and **Results**: the JSON records in the log dir. **Copy TEST_LOG.md row** pre-fills a row for [TEST_LOG.md](../src/skyscan_phases/TEST_LOG.md) |
 
 Launching a phase that flies with target `drone` asks for confirmation first. The console has no
 arm or take-off button. Those only happen inside a phase, under the runner's watchdog.
+
+## Snapshots: how they reach the laptop
+
+The Jetson keeps every picture in `log_dir/snapshots/`. The page fetches them in pieces
+(`GET /api/snapshots/<file>?offset=&length=`):
+
+* **Send at** caps the rate (50 kB/s, 200 kB/s by default, 1 MB/s, or as fast as the link goes), so the
+  pictures don't crowd out telemetry. The piece size adapts so each request takes about a second.
+* When the link drops (no telemetry for 2.5 s, or a request fails), the page waits 1, 2, 4 … up to 30 s
+  between tries, then carries on from the byte where it stopped.
+* Received pictures are kept in the browser (IndexedDB), so a reload does not fetch them again, and
+  are written to a folder: **Choose folder…** (Chrome / Edge, with the page on `localhost` or opened as
+  a file; the browser asks once per session to allow it again), otherwise to Downloads. The last 12
+  show as thumbnails: click one to open it.
+* Without a browser: `rsync -av --bwlimit=200 jetson:~/skyscan_test_logs/snapshots/ ./snapshots/`.
 
 ## Notes
 
