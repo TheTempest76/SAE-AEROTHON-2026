@@ -10,7 +10,7 @@ import pytest
 
 from skyscan_mission.no_fly import NoFly, zone_polygon
 
-RED = {"center": [42.9, 2.4], "size": [11.0, 7.6], "yaw": 0.0}   # arena.yaml / mission.yaml
+RED = {"center": [42.9, 2.4], "size": [3.048, 3.048], "yaw": 0.0}   # arena.yaml / mission.yaml
 FIELD_C = [35.5, 0.0]
 TARGETS = [[22.2, 10.6], [48.8, 11.0], [23.0, -3.2], [32.6, -11.1], [43.4, -7.9]]
 CORRIDOR_EXITS = [[17.0, 2.5], [17.0, -2.5]]
@@ -55,7 +55,7 @@ def test_straight_through_is_detoured_and_short():
 
 def test_start_inside_margin_escapes_first():
     nf = NoFly([RED], margin=2.0)
-    a = [42.9, 6.2 + 1.0]                      # 1 m north of the zone edge: inside the margin
+    a = [42.9, RED["center"][1] + RED["size"][1] / 2 + 1.0]  # 1 m north of the zone edge: inside the margin
     pts = nf.route(a, [42.9, 14.0])
     assert not nf.blocked(pts[0])
     assert np.linalg.norm(pts[0] - a) < 1.2    # leaves by the nearest edge

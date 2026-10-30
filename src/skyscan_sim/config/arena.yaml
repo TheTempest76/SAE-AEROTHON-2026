@@ -4,9 +4,11 @@
 # Origin = centre of the take-off / landing zone, on the ground. The drone spawns here
 # so this is also the MAVROS/ArduPilot local (EKF origin) frame.
 #
-# Only the 10 m corridor, 3.5 m corridor width (exit corridor 11.5 ft), 10 ft corridor height, 40 x 30 m field and
-# the 5 m payload height are given in the figure. Everything else was scaled off the picture
-# and the organisers say the layout can change, so EVERYTHING here is meant to be edited.
+# Given by the organisers: corridors 22 ft long, 11.5 ft between walls, 8 ft walls, an arch board
+# 1.5 ft tall across the entrance; exit-corridor obstacles 3.5 x 6 ft standing boards (3 of them);
+# red zone 10 x 10 ft, #FF0000 with a 1-inch white border; 40 x 30 m field; 5 m payload height.
+# Everything else (positions, board placement) was scaled off the picture or assumed, and the
+# organisers say the layout can change, so EVERYTHING here is meant to be edited.
 #
 # Object types (see world_builder.py for every option):
 #   zone      flat coloured patch on the ground (visual only)            center, size, rgba, yaw
@@ -14,7 +16,8 @@
 #   box       solid box (collides)                                       center[x,y,z], size[x,y,z], rgba, yaw
 #   cylinder  solid vertical cylinder (collides)                         center[x,y,z], radius, height, rgba
 #   corridor  side walls (+ roof) + obstacles, optional floor strip      start, heading, length, width, height,
-#             (floor_rgba) and entrance cloth (entrance_marker)          floor_rgba, entrance_marker, obstacles ...
+#             (floor_rgba), entrance cloth (entrance_marker) and         floor_rgba, entrance_marker, arch, obstacles ...
+#             overhead board across a mouth (arch)
 # Any object can set  enabled: false  to drop it without deleting it.
 
 ground:
@@ -43,40 +46,46 @@ objects:
     color: [0.45, 0.15, 0.55]
     data: "SKYSCAN TARGET:T4"
 
-  # ---------------- corridors (10 m long, 3.5 m wide, 10 ft high) ----------------
+  # ---------------- corridors (22 ft long, 11.5 ft between walls, 8 ft walls, open top) ----------------
+  # Both end at the field edge (x = 15.5); the arch board hangs across the cloth-marked mouth with
+  # its top at the wall top, leaving 6.5 ft (1.98 m) clear below it.
   - type: corridor
     name: corridor_forward   # forward lap (west -> east), no coloured floor
-    start: [5.5, 2.5]        # centre of the entrance
+    start: [8.7944, 2.5]     # centre of the entrance
     heading: 0               # deg, direction of travel along the corridor
-    length: 10.0
-    width: 3.5
-    height: 3.05             # 10 ft
+    length: 6.7056           # 22 ft
+    width: 3.505             # 11.5 ft
+    height: 2.4384           # 8 ft
     # green cloth laid across the entrance (west mouth) only; the mission finds the corridor by it
     entrance_marker: {end: start, depth: 1.0, rgba: [0.10, 0.65, 0.20, 1]}
-    wall_rgba: [0.25, 0.25, 0.25, 0.25]   # netting, translucent
+    arch: {end: start, height: 0.4572, thickness: 0.05, rgba: [0.0, 0.70, 0.25, 1]}   # 1.5 ft board
+    wall_rgba: [0.96, 0.96, 0.96, 1]      # solid white walls
     wall_thickness: 0.05
-    roof: true
+    roof: false
     obstacles: []
 
   - type: corridor
     name: corridor_return    # exit corridor (field -> start), static obstacles, no coloured floor
-    start: [5.5, -2.5]
+    start: [8.7944, -2.5]
     heading: 0               # obstacles are measured from the WEST end ("along")
-    length: 10.0
+    length: 6.7056           # 22 ft
     width: 3.505             # 11.5 ft
-    height: 3.05
+    height: 2.4384           # 8 ft
     # blue cloth laid across the corridor at its field-side mouth only (end: start | end of
     # the corridor w.r.t. heading). The mission finds the exit corridor by looking for it.
     entrance_marker: {end: end, depth: 1.0, rgba: [0.08, 0.20, 0.85, 1]}
-    wall_rgba: [0.25, 0.25, 0.25, 0.25]
+    arch: {end: end, height: 0.4572, thickness: 0.05, rgba: [0.0, 0.70, 0.25, 1]}
+    wall_rgba: [0.96, 0.96, 0.96, 1]
     wall_thickness: 0.05
-    roof: true
+    roof: false
     # side: left/right w.r.t. heading (left = north here). depth = how far it sticks
     # into the corridor from that wall. height defaults to the corridor height.
+    # Sponsor standee boards, 3.5 ft wide x 6 ft tall, standing across the corridor against
+    # alternate walls (placement ASSUMED: the rules give only the size and "ground").
     obstacles:
-      - {along: 1.6, side: right, depth: 2.2, thickness: 0.5, rgba: [0.05, 0.05, 0.05, 1]}
-      - {along: 4.75, side: left, depth: 1.9, thickness: 0.5, rgba: [0.05, 0.05, 0.05, 1]}
-      - {along: 8.4, side: right, depth: 1.9, thickness: 0.5, rgba: [0.05, 0.05, 0.05, 1]}
+      - {along: 1.5, side: right, depth: 1.0668, height: 1.8288, thickness: 0.05, rgba: [0.95, 0.95, 0.95, 1]}
+      - {along: 3.35, side: left, depth: 1.0668, height: 1.8288, thickness: 0.05, rgba: [0.95, 0.95, 0.95, 1]}
+      - {along: 5.2, side: right, depth: 1.0668, height: 1.8288, thickness: 0.05, rgba: [0.95, 0.95, 0.95, 1]}
 
   # ---------------- delivery field (40 x 30 m) ----------------
   - type: zone
@@ -88,11 +97,11 @@ objects:
     border_rgba: [1, 1, 1, 1]
 
   - type: zone
-    name: red_zone           # no-fly / no-drop zone
+    name: red_zone           # no-fly / no-drop zone: 10 x 10 ft, #FF0000, 1-inch white border
     center: [42.9, 2.4]
-    size: [11.0, 7.6]
-    rgba: [0.90, 0.05, 0.05, 1]
-    border: 0.6
+    size: [3.048, 3.048]
+    rgba: [1.0, 0.0, 0.0, 1]
+    border: 0.0254
     border_rgba: [1, 1, 1, 1]
 
   - type: qr

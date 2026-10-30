@@ -173,6 +173,13 @@ def _build_corridor(ctx, o):
     if o.get("roof", True):
         sub(wb, "geom", name=f"{o['name']}_roof", type="box", pos=[mid[0], mid[1], H + t / 2],
             size=[L / 2, w / 2 + t, t / 2], quat=q, rgba=wall_rgba, **WORLD)
+    arch = o.get("arch")
+    if arch:
+        # board hung across one mouth between the wall tops: `height` m tall, its top at the wall top
+        ah, at = arch.get("height", 0.457), arch.get("thickness", 0.05)
+        c = p0 + u * (at / 2 if arch.get("end", "start") == "start" else L - at / 2)
+        sub(wb, "geom", name=f"{o['name']}_arch", type="box", pos=[c[0], c[1], H - ah / 2],
+            size=[at / 2, w / 2 + t, ah / 2], quat=q, rgba=arch.get("rgba", [0.0, 0.70, 0.25, 1]), **WORLD)
     for ob in corridor_obstacle_boxes(o):
         sz = ob["size"]
         sub(wb, "geom", name=ob["name"], type="box", pos=[ob["center"][0], ob["center"][1], sz[2] / 2],

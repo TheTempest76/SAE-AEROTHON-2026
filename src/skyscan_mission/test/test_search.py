@@ -10,7 +10,7 @@ import pytest
 from skyscan_mission.demo_mission import DemoMission
 from skyscan_mission.search import DeliveryZone, RedMap
 
-RED = {"center": [42.9, 2.4], "size": [11.0, 7.6], "yaw": 0.0}   # arena.yaml / mission.yaml
+RED = {"center": [42.9, 2.4], "size": [3.048, 3.048], "yaw": 0.0}   # arena.yaml / mission.yaml
 TARGETS = [[22.2, 10.6], [48.8, 11.0], [23.0, -3.2], [32.6, -11.1], [43.4, -7.9]]
 CORRIDOR_EXITS = [[17.0, 2.5], [17.0, -2.5]]
 BUFFER, MARGIN = 1.5, 2.0

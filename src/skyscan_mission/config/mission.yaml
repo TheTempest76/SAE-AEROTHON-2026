@@ -8,17 +8,36 @@ scan:
   timeout: 15.0
   fallback_target: T4          # used if Target A cannot be read
 
-corridor_alt: 1.6              # corridor is 3.05 m high
+corridor_alt: 1.2              # under the arch board (1.98 m clear), beside the 1.83 m obstacle boards
 corridor_margin: 1.5           # m before / after each corridor end
-obstacle_clearance: 0.7        # m before / after each obstacle face
-corridor_speed: 1.5            # m/s inside the corridors
+corridor_speed: 1.0            # m/s inside the corridors
+
+# Inside a corridor the obstacles are mapped live from the range sensors (occupancy grid in the
+# corridor frame); the drone flies lanes through cells the sensors have seen free.
+corridor_nav:
+  drone_radius: 0.30           # m, centre to prop-guard edge
+  clearance: 0.15              # m kept beyond drone_radius from anything mapped or not yet seen
+  cell: 0.1                    # m, grid cell
+  step: 2.0                    # m, longest move before replanning
+  sweep: 75.0                  # deg either side of the axis swept when the way ahead is unknown
+  sweep_rate: 45.0             # deg/s
+  max_tries: 3                 # sweeps in a row finding no way forward -> climb over (last resort)
+  timeout: 120.0               # s in one corridor -> climb over
+  climb_alt: 4.0               # m, above the 8 ft walls
+
+# Obstacle range sensors: Range topics and body-frame mounts [x fwd, y left] m (match drone.yaml in the sim)
+range_sensors:
+  - {topic: /skyscan/range/us_front, pos: [0.205, 0.0], dir: [1, 0]}
+  - {topic: /skyscan/range/us_left, pos: [0.0, 0.125], dir: [0, 1]}
+  - {topic: /skyscan/range/us_right, pos: [0.0, -0.125], dir: [0, -1]}
 
 entry_corridor:                # found after Target A by the green cloth across its entrance
-  name: corridor_forward       # arena.yaml corridor: obstacle layout (TODO(real mission): perception)
-  expected: [5.5, 2.5]         # rough entrance, same frame as delivery_zone
+  name: corridor_forward       # for the logs
+  length: 6.7056               # 22 ft (rules); the obstacles are mapped in flight
+  expected: [8.8, 2.5]         # rough entrance, same frame as delivery_zone
   approach_heading: 0.0        # deg, rough direction into the corridor (map frame)
-  alt: 5.0                     # m to look from (above the 3.05 m roof)
-  width: 3.5                   # a green blob is the cloth if its long side is 0.6..1.5 x this
+  alt: 5.0                     # m to look from (above the 2.44 m walls)
+  width: 3.505                 # 11.5 ft; a green blob is the cloth if its long side is 0.6..1.5 x this
   cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the entrance
   standoff: 3.0                # m before the entrance to look at the cloth from
   sweep: [2.0, -2.0, 4.0, -4.0]  # m sideways to try if the cloth is not in view
@@ -59,8 +78,10 @@ red_zone:                      # seen by zone_detector, never flown over
   ring_fence_margin: 1.0       # m: the ring turns back where it would come closer to the geofence
 
 exit_corridor:                 # found after the drop by its blue entrance cloth
-  name: corridor_return        # arena.yaml corridor: obstacle layout (TODO(real mission): perception)
+  name: corridor_return        # for the logs
+  length: 6.7056               # 22 ft (rules); the obstacles are mapped in flight
   expected: [15.5, -2.5]       # rough field-side mouth, same frame as delivery_zone
+  approach_heading: 180.0      # deg, into the corridor from the field (used if the cloth is not found)
   width: 3.505                 # 11.5 ft; a blue blob is the cloth if its long side is 0.6..1.5 x this
   cloth_depth: 1.0             # m, cloth size along the corridor, lying just inside the mouth
   standoff: 3.0                # m into the field from the mouth to look at the cloth from
@@ -75,7 +96,7 @@ no_fly_margin: 2.0             # m
 no_fly:
   - name: red_zone
     center: [42.9, 2.4]
-    size: [11.0, 7.6]
+    size: [3.048, 3.048]
     yaw: 0.0
 
 delivery:

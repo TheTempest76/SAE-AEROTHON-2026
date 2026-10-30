@@ -108,8 +108,8 @@ LOITER and GUIDED, and the pilot practising the switch.
 ### Notes on ultrasonic obstacle sensing (p5)
 
 * Ultrasonic sensors (HC-SR04 class) have a ~15° cone and about 4 m of range. Prop wash and
-  motor noise cause false readings, and **sound mostly passes through netting**, so the corridor
-  walls may be invisible. The solid black obstacles are fine. Test each sensor with props spinning
+  motor noise cause false readings. The corridor walls are solid white boards and the obstacles
+  standing sponsor boards, so both should echo. Test each sensor with props spinning
   (drone tied down) before trusting it.
 * A 1D lidar (TF-Luna / TFmini-S, VL53L1X for short range) is usually more reliable for this.
   The topic contract is the same either way: `sensor_msgs/Range` on `/skyscan/range/<name>`.

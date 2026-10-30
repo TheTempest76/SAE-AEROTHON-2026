@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from skyscan_mission.demo_mission import corridor_path
+from skyscan_mission.corridor_nav import corridor_path
 
 
 def xtrack(points, a, b):

@@ -90,12 +90,12 @@ def test_winch_delivery(sim):
 
 
 def test_range_sensor_sees_obstacle(sim):
-    # first obstacle of corridor_return: face at x = 5.5 + 1.6 - 0.25, spans y -4.25 .. -2.05
+    # first obstacle of corridor_return: face at x = 8.7944 + 1.5 - 0.025, spans y -4.25 .. -3.19
     sim.reset()
-    sim.teleport([5.0, -2.5, 1.6])
+    sim.teleport([8.0, -3.7, 1.2])
     rs = sim.range_sensors()
     front = next(r for r in sim.drone_cfg["sensors"]["range_sensors"] if r["name"] == "us_front")
-    assert rs["us_front"] == pytest.approx(6.85 - 5.0 - front["pos"][0], abs=0.02)
+    assert rs["us_front"] == pytest.approx(10.2694 - 8.0 - front["pos"][0], abs=0.02)
     assert rs["us_left"] == -1.0  # open side: nothing within 4 m
 
 

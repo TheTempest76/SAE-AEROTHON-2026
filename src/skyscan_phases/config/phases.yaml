@@ -91,7 +91,7 @@ phases:
 
   p7_corridor:
     corridor: corridor_return  # name in arena.yaml (sim) or an inline dict (see overrides.drone)
-    alt: 1.6
+    alt: 1.2
     speed: 1.0
     reverse: false
     margin: 1.5
@@ -110,7 +110,7 @@ overrides:
       corridor:                # measured on the field, relative to take-off
         start: [5.0, 0.0]
         heading: 0.0
-        length: 10.0
-        width: 3.5
-        height: 3.05
+        length: 6.7056         # 22 ft
+        width: 3.505           # 11.5 ft
+        height: 2.4384         # 8 ft
         obstacles: []

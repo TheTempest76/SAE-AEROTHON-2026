@@ -10,6 +10,8 @@ it, and how this kind of system is normally built (so you know which parts are
 
 ## 1. TL;DR – how to run it
 
+On the real drone (geofence, take-off, abort, bench console): see [field_operations.md](field_operations.md).
+
 ```bash
 cd ~/skyscan-aerothon
 source /opt/ros/humble/setup.bash
@@ -49,10 +51,10 @@ What the demo does (≈100 s of flight; verified headless with ArduCopter 4.7.2 
 |---|---|---|
 | 1 Lift off | arm in GUIDED, NAV_TAKEOFF to 2 m | ✔ (EKF ready ~45 s after SITL boot) |
 | 2 Scan & get the target | hover over *Target A*, decode QR `SKYSCAN TARGET:T4` | read `T4` |
-| 3 Forward lap | find the forward corridor by the green cloth at its entrance, fly it at 1.6 m, 1.5 m/s | no contact |
+| 3 Forward lap | find the forward corridor by the green cloth at its entrance, fly it at 1.2 m (under the arch board), 1 m/s, mapping it with the range sensors | no contact |
 | 4 Search | lawn-mower inside the delivery-zone geofence at 6 m from the corner nearest the corridor exit; every QR is compared with Target A, others skipped; red zones never overflown | T4 spotted, located to ~1 cm, no red-zone events |
 | 5 Deliver | centre over T4 at 5 m, lower the payload on the winch, release on touchdown | payload 5 cm from the T4 centre (stand-in: 6.5 mm) |
-| 6 Exit corridor | turn round, find the 11.5 ft exit corridor by the blue cloth at its mouth, slalom through its 3 obstacles | mouth located to 9 cm, no contact |
+| 6 Exit corridor | turn round, find the 11.5 ft exit corridor by the blue cloth at its mouth, map its 3 obstacles with the range sensors and fly round them | mouth located to 9 cm, no contact |
 | 7 Land | back to the pad, LAND, auto-disarm | ✔ |
 
 Keyboard teleop in `ros2 run skyscan_sim view`: **Home** arm+takeoff, **End** land, **arrows** move 1 m,
@@ -286,7 +288,7 @@ mission nodes connect to MAVROS instead of the sim:
 | `/skyscan/perception/zones` | String (JSON list) | zone_detector (red zones, green / blue corridor cloths) | same node on the Jetson |
 | `/skyscan/range/<name>` | Range | sim (rays, `drone.yaml → sensors.range_sensors`) | ultrasonic / lidar driver node |
 | `/skyscan/phase/result`, `/skyscan/phase/start`, `/skyscan/phase/abort` | String (JSON) / Trigger / Trigger | skyscan_phases | skyscan_phases |
-| `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout) | — |
+| `/skyscan/sim/events`, `/skyscan/sim/arena` | String (JSON, latched) | sim only (collisions, delivery score, ground-truth layout; the mission does not use the layout) | — |
 | `/clock`, `/tf` (`map → base_link → gimbal_camera_optical`) | | sim | MAVROS / your TF nodes |
 
 The world frame is `map` with ENU axes: x east (towards the field), y north, z up. The origin
@@ -346,7 +348,20 @@ the skids.
 * **Exit corridor** (`mission.yaml → exit_corridor`): after the drop the drone climbs, turns
   towards `expected`, and looks from `standoff` m inside the field (then `sweep` offsets along the
   edge) for a blue blob whose long side matches the corridor width. Its pose gives the mouth and
-  heading; the obstacle layout still comes from `arena.yaml` (TODO).
+  heading.
+* **Inside a corridor** (`corridor_nav.py`, `mission.yaml → corridor_nav, range_sensors`): no
+  ground truth. Width and length come from the rules (`entry_corridor/exit_corridor → width, length`),
+  everything else from the three range sensors (`/skyscan/range/us_front|left|right`). Every
+  reading is ray-cast into an occupancy grid (0.1 m cells, log-odds) in the corridor frame. A cell is
+  free only once a ray has passed through it, so unseen space counts as blocked. The planner picks a
+  lane (sidestep, then straight on, at most `step` m) whose leading half-disc of `drone_radius +
+  clearance` stays in free cells, preferring progress, then distance from anything mapped. When the
+  way ahead is not fully known the drone hovers and swings its yaw ±`sweep`°: the front ray fans out
+  ahead and the side rays cover the sides and behind. Moves stop the moment a new reading closes the
+  way, then it replans. If it finds no way through after `max_tries` sweeps (or `timeout`), it climbs
+  to `climb_alt` and flies over the corridor as a last resort. Roll and pitch are ignored and so is
+  the ~15° ultrasonic cone (a reading is treated as one ray), so give `clearance` some margin on the
+  real drone.
 * **`demo_mission`**: the 7-step script in the table in §1. Read it as a *baseline*: it is linear,
   with timeouts, and has no recovery behaviours.
 
@@ -419,7 +434,7 @@ return False and lands. With `land=False` it only stops the setpoints, for when 
 |---|---|
 | Move a QR, change its content or colour, resize the red zone | `src/skyscan_sim/config/arena.yaml` |
 | Delivery-zone geofence corners (map metres or GPS), search lanes, red-zone buffer, exit search | `src/skyscan_mission/config/mission.yaml` (keep `delivery_zone` matching the `field` zone in the sim) |
-| Change corridor size, add or move obstacles | the `corridor` objects in `arena.yaml` (`obstacles: along / side / depth / thickness`) |
+| Change corridor size, add or move obstacles | the `corridor` objects in `arena.yaml` (`obstacles: along / side / depth / thickness / height`, `arch: end / height`) |
 | Add poles, boxes, extra zones | add `type: box / cylinder / zone / qr` entries to `arena.yaml` |
 | Add a new object *type* | write `_build_<type>()` in `world_builder.py` and add it to `BUILDERS` |
 | Change frame dimensions, masses, motors, props | `src/skyscan_sim/config/drone.yaml` |
@@ -455,9 +470,9 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
 4. **Tune with SITL, then on the real airframe**: copy `skyscan_copter.parm` to the Cube, run
    AUTOTUNE, and copy the tuned `ATC_*` gains back into the `.parm` file so SITL flies like the real drone.
    Once the real drone is weighed and thrust-tested, update `drone.yaml`'s `max_thrust` and masses.
-5. **Real perception for the corridor**: the demo currently reads corridor and obstacle
-   geometry from `/skyscan/sim/arena` (ground truth). Replace this with on-board sensing, e.g. a
-   forward camera or depth sensor, or the gimbal pointed forward, plus a gap detector.
+5. **Corridor sensing on the real drone**: the corridor is mapped from the three range sensors
+   (see §3.7). Check them against the white walls and the sponsor boards with props spinning, and
+   consider a wider-cone or multi-zone sensor (or a forward depth camera) if single rays miss edges.
 6. **Mission robustness**: a behaviour tree or state machine with retries (target not found → widen
    the search or lower the altitude), red-zone avoidance in the search path if it turns out
    to be a no-fly zone, a battery and time budget, and RC-override handling.
@@ -522,17 +537,20 @@ After changes, run the tests: `cd src/skyscan_sim && python3 -m pytest test/`.
 
 ## 8. Assumptions about the arena (Figure 3) – check on event day
 
-Given in the figure: corridor length 10 m, corridor width 3.5 m, corridor height 10 ft (3.05 m),
-field 40 × 30 m, payload lowered from 5 m. **Everything else was scaled off the picture:**
+Given by the organisers: corridors 22 ft (6.71 m) long, 11.5 ft (3.505 m) between walls, 8 ft
+(2.44 m) walls with an open top, a 1.5 ft (0.46 m) arch board across the entrance (assumed hung
+at the wall top: 6.5 ft / 1.98 m clear below it); 3 exit-corridor obstacles, standing boards
+3.5 × 6 ft (1.07 × 1.83 m); red zone 10 × 10 ft (3.05 m), #FF0000 with a 1-inch white border;
+field 40 × 30 m; payload lowered from 5 m. **Everything else was scaled off the picture or assumed:**
 
 | Object | Centre (x, y) m | Size |
 |---|---|---|
 | Take-off/landing zone | (0, 0) | 3 × 8 m |
 | Target A QR | (3.2, 0) | 1.0 m |
-| Forward corridor | x 5.5 → 15.5, y = +2.5 | 10 × 3.5 × 3.05 m, net walls + roof, no coloured floor, green cloth 1 m deep across its west (entrance) mouth |
-| Exit corridor (return) | x 5.5 → 15.5, y = −2.5 | 10 × 3.505 m (11.5 ft) × 3.05 m, no coloured floor, blue cloth 1 m deep across its east (field-side) mouth, 3 black obstacles at 1.6 m (south, 2.2 m deep), 4.75 m (north, 1.9 m), 8.4 m (south, 1.9 m) from the west end |
+| Forward corridor | x 8.79 → 15.5, y = +2.5 | 6.71 × 3.505 × 2.44 m, solid white walls, open top, no coloured floor, green cloth 1 m deep and the arch board across its west (entrance) mouth |
+| Exit corridor (return) | x 8.79 → 15.5, y = −2.5 | 6.71 × 3.505 × 2.44 m, solid white walls, open top, no coloured floor, blue cloth 1 m deep and the arch board across its east (field-side) mouth, 3 boards (1.07 m across, 1.83 m tall, 5 cm thick) against alternate walls at 1.5 m (south), 3.35 m (north), 5.2 m (south) from the west end (placement assumed) |
 | Field | (35.5, 0) | 40 × 30 m |
-| Red zone | (42.9, 2.4) | 11 × 7.6 m |
+| Red zone | (42.9, 2.4) | 3.048 × 3.048 m (10 ft), 1-inch white border |
 | QR markers T1…T5 | (22.2, 10.6), (48.8, 11.0), (23.0, −3.2), (32.6, −11.1), (43.4, −7.9) | 1.5 m |
 
 QR contents are placeholders: Target A = `SKYSCAN TARGET:T4`, field markers = `SKYSCAN T1`…`T5`.

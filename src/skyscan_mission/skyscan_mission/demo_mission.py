@@ -7,11 +7,13 @@
        over: the first time a lane runs into one, circle it at a safe distance (maps it and covers the
        strip beside it), keep mowing in front of it, and sweep the part behind it once it is beside us
     -> centre over the matching QR at 5 m -> lower payload, release on touchdown
-    -> turn round, find the exit corridor by the blue cloth at its mouth, fly it (slalom) -> land
+    -> turn round, find the exit corridor by the blue cloth at its mouth, fly it -> land
 
-Known shortcuts (marked TODO) that the real mission must replace:
-  * corridor obstacle geometry comes from /skyscan/sim/arena (ground truth) instead of on-board
-    perception (each corridor's position and heading do come from the camera);
+Corridors: the camera finds each mouth (cloth pose); inside, the obstacles are mapped live from the
+range sensors (/skyscan/range/*) into an occupancy grid (corridor_nav.CorridorMap) and the drone
+flies lanes through cells the sensors have seen free, sweeping its yaw when the way ahead is unknown.
+
+Known shortcut (marked TODO) that the real mission must replace:
   * "payload on ground" comes from the sim; on hardware use winch line tension/slack.
 """
 import collections
@@ -27,47 +29,13 @@ import rclpy
 import yaml
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
-from sensor_msgs.msg import CameraInfo
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Range
 from std_msgs.msg import String
 
+from .corridor_nav import CorridorMap
 from .search import DeliveryZone, RedMap, gps_to_local
 from .vehicle_interface import Vehicle
-
-
-def corridor_frame(c):
-    h = math.radians(c.get("heading", 0.0))
-    u = np.array([math.cos(h), math.sin(h)])
-    return np.array(c["start"][:2], float), u, np.array([-u[1], u[0]])
-
-
-def corridor_path(c, alt, reverse, margin, clearance):
-    """Waypoints through a corridor, threading the free gap beside each obstacle."""
-    p0, u, v = corridor_frame(c)
-    w, L = c["width"], c["length"]
-    pts = []  # (along, lateral)
-    for ob in c.get("obstacles", []) or []:
-        d, half_t = ob["depth"], ob.get("thickness", 0.4) / 2
-        if ob["side"] == "left":   # obstacle covers [w/2-d, w/2]; gap is [-w/2, w/2-d]
-            lat = (-w / 2 + (w / 2 - d)) / 2
-        else:                      # obstacle covers [-w/2, -w/2+d]; gap is [-w/2+d, w/2]
-            lat = ((-w / 2 + d) + w / 2) / 2
-        for a in (ob["along"] - half_t - clearance, ob["along"], ob["along"] + half_t + clearance):
-            pts.append((a, lat))
-    pts.sort(reverse=reverse)
-    ends = [(-margin, 0.0), (L + margin, 0.0)]
-    if reverse:
-        ends = ends[::-1]
-    pts = [ends[0]] + pts + [ends[1]]
-    return [np.r_[p0 + u * a + v * lat, alt] for a, lat in pts]
-
-
-def corridor_from_mouth(c, mouth, heading):
-    """The same corridor described from its other end: start = mouth, heading = into the corridor."""
-    L = c["length"]
-    obs = [{**ob, "along": L - ob["along"], "side": "right" if ob["side"] == "left" else "left"}
-           for ob in c.get("obstacles", []) or []]
-    return {**c, "start": list(mouth), "heading": math.degrees(heading), "obstacles": obs}
 
 
 def wrap(a):
@@ -98,7 +66,8 @@ class DemoMission(Node):
         self.rejected = set()
         self.target_raw = None
         self._deadline = None
-        self.arena = None
+        self.cmap = None      # CorridorMap of the corridor being flown; range readings go into it
+        self._cmap_lock = threading.Lock()
         self.cam = None       # (fx, width) from camera_info, for the lane spacing
         self.circled = []     # a red cell of every red zone already circled
         self.create_subscription(CameraInfo, "/skyscan/camera/camera_info",
@@ -106,8 +75,9 @@ class DemoMission(Node):
         self.create_subscription(String, "/skyscan/perception/qr", self._on_qr, 10)
         self.create_subscription(String, "/skyscan/perception/qr_candidates", self._on_qr_cand, 10)
         self.create_subscription(String, "/skyscan/perception/zones", self._on_zones, 10)
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(String, "/skyscan/sim/arena", self._on_arena, latched)
+        for rs in self.cfg["range_sensors"]:
+            rs = {**rs, "pos": np.array(rs["pos"], float), "dir": np.array(rs["dir"], float) / np.linalg.norm(rs["dir"])}
+            self.create_subscription(Range, rs["topic"], lambda m, rs=rs: self._on_range(rs, m), qos_profile_sensor_data)
 
     def _preload_no_fly(self):
         """Measured no-fly zones (mission.yaml no_fly) go into the red map before take-off, grown so the
@@ -145,14 +115,16 @@ class DemoMission(Node):
                 d["rx"] = now
                 self.cloths[d["color"]].append(d)
 
-    def _on_arena(self, m):
-        self.arena = json.loads(m.data)["arena"]
-
-    def corridor(self, name):
-        for o in self.arena["objects"]:
-            if o.get("name") == name:
-                return o
-        raise KeyError(name)
+    def _on_range(self, rs, m):
+        """A range reading into the map of the corridor being flown (sensor mount rotated by the yaw;
+        roll and pitch are small at corridor speed). Below min_range is no reading, inf is no echo."""
+        cmap, v = self.cmap, self.v
+        if cmap is None or v.pos is None or m.range < m.min_range:
+            return
+        c, s = math.cos(v.yaw), math.sin(v.yaw)
+        R = np.array([[c, -s], [s, c]])
+        with self._cmap_lock:
+            cmap.add_ray(v.pos[:2] + R @ rs["pos"], R @ rs["dir"], m.range, m.max_range)
 
     def wait_qr(self, pred, timeout):
         t0 = time.monotonic()
@@ -172,8 +144,6 @@ class DemoMission(Node):
     def run(self):
         c, v, log = self.cfg, self.v, self.get_logger()
         v.wait_ready()
-        while self.arena is None:  # TODO(real mission): replace with perception
-            time.sleep(0.1)
         log.info("1/7 lift off")
         v.gimbal(-90.0)
         v.arm()
@@ -195,7 +165,7 @@ class DemoMission(Node):
 
         log.info("4/7 search the delivery zone")
         s = c["search"]
-        v.goto([fwd[-1][0], fwd[-1][1], s["alt"]], yaw=v.yaw, tol=0.5)
+        v.goto([fwd[0], fwd[1], s["alt"]], yaw=v.yaw, tol=0.5)
         hit = self._search(s)
         if hit is None:
             log.error("target not found - returning")
@@ -646,29 +616,104 @@ class DemoMission(Node):
         return ctr - axis * e["cloth_depth"] / 2, axis
 
     def _fly_corridor(self, e, found, alt):
-        """Fly the arena corridor e["name"] in from the mouth found by its cloth (or its nearer
-        configured end if the cloth was not found). Returns the corridor waypoints."""
-        c, v, log = self.cfg, self.v, self.get_logger()
-        corr = self.corridor(e["name"])  # TODO(real mission): obstacles from perception
-        p0, u, _ = corridor_frame(corr)
-        ends = [(p0, u), (p0 + u * corr["length"], -u)]  # (mouth, axis into the corridor) at each end
-        ref = found[0] if found else self._xy(e["expected"])
-        i = int(np.argmin([np.linalg.norm(ref - m) for m, _ in ends]))
+        """Fly the corridor in from the mouth found by its cloth (or the configured mouth if the cloth was
+        not found), mapping it with the range sensors on the way. Returns the exit point (xy)."""
+        c, n, v, log = self.cfg, self.cfg["corridor_nav"], self.v, self.get_logger()
         if found is None:
-            log.error(f"   cloth not found - using the configured {e['name']}")
-            mouth, axis = ends[i]
-        else:
-            mouth, axis = found
-            log.info(f"   {e['name']} mouth at {np.round(mouth, 2)}, heading {math.degrees(math.atan2(axis[1], axis[0])):.1f} deg "
-                     f"(arena says {np.round(ends[i][0], 2)}, error {np.linalg.norm(mouth - ends[i][0]):.2f} m)")
+            h = math.radians(e["approach_heading"])
+            found = self._xy(e["expected"]), np.array([math.cos(h), math.sin(h)])
+            log.error(f"   cloth not found - using the configured mouth of {e['name']}")
+        mouth, axis = found
         heading = math.atan2(axis[1], axis[0])
-        cc = ({**corr, "start": list(mouth), "heading": math.degrees(heading)} if i == 0
-              else corridor_from_mouth(corr, mouth, heading))
-        path = corridor_path(cc, c["corridor_alt"], False, c["corridor_margin"], c["obstacle_clearance"])
-        self._transit(path[0][:2], alt)
-        v.goto(path[0], yaw=heading, tol=0.3, settle=0.5, speed_tol=0.3)
-        v.follow_path(path[1:], tol=0.4, yaw=heading, speed=c["corridor_speed"])
-        return path
+        log.info(f"   {e['name']} mouth at {np.round(mouth, 2)}, heading {math.degrees(heading):.1f} deg")
+        cmap = CorridorMap(mouth, axis, e["width"], e["length"], n["cell"])
+        radius, z = n["drone_radius"] + n["clearance"], c["corridor_alt"]
+        a_end = e["length"] + c["corridor_margin"]
+        start = cmap.to_world(-c["corridor_margin"], 0.0)
+        self._transit(start, alt)
+        v.goto([*start, z], yaw=heading, tol=0.3, settle=0.5, speed_tol=0.3)
+        cmap.mark_body(v.pos[:2], radius)  # came down here in the open: nothing within the clearance
+        self.cmap = cmap
+        t0, swept, fails, sweeps = time.monotonic(), False, 0, 0
+        try:
+            while not v.aborted:
+                a, l = cmap.to_local(v.pos)
+                if a >= a_end - 0.3:
+                    break
+                with self._cmap_lock:
+                    cmap.mark_body(v.pos[:2], n["drone_radius"])
+                    p = cmap.plan(a, l, radius, n["step"], a_end)
+                if (p is None or p[1] < min(a + n["step"], a_end) - 0.05) and not swept:
+                    self._sweep(heading, n)  # way ahead not fully known: look around first
+                    swept, sweeps = True, sweeps + 1
+                    continue
+                if p is None:
+                    fails += 1
+                    swept = False
+                    if fails >= n["max_tries"] or time.monotonic() - t0 > n["timeout"]:
+                        return self._climb_over(cmap, a_end, heading)
+                    continue
+                lane, a_to = p
+                log.info(f"   lane {lane:+.1f} m to {a_to:.1f} m along (at {a:.1f}, {l:+.1f})")
+                if self._corridor_move(cmap, a, lane, radius, heading):
+                    self._corridor_move(cmap, a_to, lane, radius, heading)
+                swept = False
+                if time.monotonic() - t0 > n["timeout"]:
+                    return self._climb_over(cmap, a_end, heading)
+        finally:
+            self.cmap = None
+        occ = cmap.occupied_points()
+        inner = occ[np.abs(occ[:, 1]) < e["width"] / 2 - 0.3] if len(occ) else occ
+        log.info(f"   corridor flown in {time.monotonic() - t0:.0f} s, {sweeps} sweeps, "
+                 f"{len(inner)} obstacle cells mapped inside the walls")
+        return cmap.to_world(a_end, 0.0)
+
+    def _sweep(self, heading, n):
+        """Hover and swing the yaw +-sweep about the axis: the front sensor fans out ahead and the side
+        sensors behind, so the map around the drone gets filled in."""
+        v = self.v
+        hold = [v.pos[0], v.pos[1], self.cfg["corridor_alt"]]
+        w, rate = math.radians(n["sweep"]), math.radians(n["sweep_rate"])
+        for y0, y1 in ((0.0, -w), (-w, w), (w, 0.0)):
+            dur, t0 = abs(y1 - y0) / rate, v.ros_time()
+            while (t := v.ros_time() - t0) < dur and not v.aborted:
+                v.set_position(hold, heading + y0 + (y1 - y0) * t / dur)
+                time.sleep(0.05)
+        self._turn(heading)
+
+    def _corridor_move(self, cmap, a1, l1, radius, heading):
+        """Carrot at corridor_speed straight to (a1, l1) in the corridor frame. Stops and returns False as
+        soon as the map closes the rest of the way (something new seen ahead)."""
+        v, speed, z = self.v, self.cfg["corridor_speed"], self.cfg["corridor_alt"]
+        a0, l0 = cmap.to_local(v.pos)
+        n = math.hypot(a1 - a0, l1 - l0)
+        if n < 0.05:
+            return True
+        t0 = v.ros_time()
+        while not v.aborted and v.ros_time() - t0 < n / speed + 10.0:
+            f = min(1.0, speed * (v.ros_time() - t0) / n)
+            ca, cl = a0 + (a1 - a0) * f, l0 + (l1 - l0) * f
+            with self._cmap_lock:
+                cmap.mark_body(v.pos[:2], self.cfg["corridor_nav"]["drone_radius"])
+                ok = cmap.segment_ok(ca, cl, a1, l1, radius)
+            if not ok:
+                v.set_position([v.pos[0], v.pos[1], z], heading)
+                self.get_logger().info(f"   way closed at {cmap.to_local(v.pos)[0]:.1f} m along - replanning")
+                return False
+            v.set_position([*cmap.to_world(ca, cl), z], heading)
+            if f >= 1.0 and np.linalg.norm(v.pos[:2] - cmap.to_world(a1, l1)) < 0.15:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _climb_over(self, cmap, a_end, heading):
+        """Last resort when the map shows no way through: climb above the walls and fly to the far end."""
+        v, n = self.v, self.cfg["corridor_nav"]
+        self.get_logger().error("   no way through the corridor found - climbing over it")
+        v.goto([v.pos[0], v.pos[1], n["climb_alt"]], yaw=heading, tol=0.3)
+        out = cmap.to_world(a_end, 0.0)
+        v.goto([out[0], out[1], n["climb_alt"]], yaw=heading, tol=0.4)
+        return out
 
     def _enter(self):
         """After Target A: find the green cloth at the forward corridor's entrance and fly the corridor."""
