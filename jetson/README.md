@@ -3,7 +3,9 @@
 `demo_mission.py` flies the whole mission. It talks MAVLink straight to the Cube and reads the
 camera with OpenCV. It needs no ROS and no camera calibration.
 
-1. Hover over Target A at 3 m and read its ArUco id.
+1. Hover over Target A at 3 m and read its ArUco id. If it doesn't decode (unknown dictionary or a
+   custom pattern), read its black/white grid instead (4×4 to 7×7). In the zone, match that grid in
+   any rotation, allowing 1 bit of difference from 5×5 up.
 2. Lawn-mower the geofence at 3.5 m, looking for a marker with the same id.
 3. Centre over it, step down (2 m, then 1.2 m), and LAND on it.
 4. Once landed, set servo 9 to full high (2000 µs) to drop the payload.
@@ -36,13 +38,16 @@ Edit the settings at the top of `demo_mission.py`:
 | `IMAGE_TOP_YAW` | where the top of the image points: 0 = nose, 90 = left, 180 = tail, -90 = right |
 | `CAM_FORWARD` | how far the lens is ahead of the drone's centre, in metres |
 | `SEARCH_ALT`, `SEARCH_SPEED` | 3.5 m and 2 m/s. Slow down if markers are missed |
+| `ARUCO_DICTS` | the ArUco dictionaries to try first (`4X4_50`). Pattern matching covers anything else |
+| `PATTERN_FALLBACK` | `True`: match the grid if Target A doesn't decode as ArUco |
 
 On the Cube: set `SERVO9_FUNCTION` = 0 so the script can drive output 9. The safety switch must be
 off (pressed), or `BRD_SAFETY_DEFLT` = 0, or the servo won't move.
 
 ## Bench check of the camera orientation
 
-Run `./jetson/run.sh --bench` and hold a marker under the camera. Slide it toward the nose: the
+Run `./jetson/run.sh --bench` and hold a marker under the camera. It prints the ArUco id, or the
+grid it read (`#` = black, `.` = white) for a marker that isn't ArUco. Slide it toward the nose: the
 printed position should move in the direction the nose points. If it moves sideways or backwards,
 fix `IMAGE_TOP_YAW`.
 

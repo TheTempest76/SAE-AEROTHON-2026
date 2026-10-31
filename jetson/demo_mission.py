@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """SkyScan Mission 2, simplified: one file, runs on the Jetson, talks MAVLink straight to the Cube.
 
-    1. read Target A: hover over it at SCAN_ALT and read its ArUco id
-    2. fly to the geofence and lawn-mower it at SEARCH_ALT, looking for a marker with that id
+    1. read Target A: hover over it at SCAN_ALT and read its ArUco id; if it does not decode (unknown
+       dictionary, custom pattern), read its black/white grid instead (PATTERN_*)
+    2. fly to the geofence and lawn-mower it at SEARCH_ALT, looking for a marker with that id (or that
+       grid, in any rotation)
     3. centre over the marker, step down re-centring, LAND on it
     4. once landed: payload servo (see PAYLOAD_*); then stay, or take off and RTL (RTL_AFTER_DROP)
 
@@ -42,6 +44,9 @@ CAM_FORWARD = 0.20            # m, lens ahead of the drone's centre (camera on t
 
 ARUCO_DICTS = ["4X4_50"]      # dictionaries the markers may come from
 MIN_PX_PER_CELL = 4.0         # smaller markers in the image are not trusted
+PATTERN_FALLBACK = True       # Target A not decoded -> match its grid directly, no dictionary needed
+PATTERN_GRIDS = [4, 5, 6, 7]  # inner grid sizes to try (4 = 4x4 bits inside the black border)
+PATTERN_MAX_BITS = 1          # bits that may differ (blur) for grids of 5x5 and up; 4x4 must be exact
 
 # Geofence of the delivery zone, [lat, lon], any order (Google My Maps "Geo fence aero")
 GEOFENCE = [
@@ -224,6 +229,81 @@ class Camera:
             return self.frame, self.t, self.n
 
 
+CELL_PX = 10
+
+
+def read_grid(gray, quad, with_score=False):
+    """(N, NxN uint8 bits, 1 = white) of the square marker in quad, or None: the marker is straightened,
+    split into (N + 2)^2 cells for every N in PATTERN_GRIDS, and the N whose cells are the most uniform
+    with an all-black border wins. with_score: ((N, bits), score), lower = cleaner read."""
+    side = np.linalg.norm(quad[1] - quad[0])
+    best = None
+    for N in PATTERN_GRIDS:
+        c = N + 2
+        if side / c < MIN_PX_PER_CELL:
+            continue
+        S = c * CELL_PX
+        dst = np.float32([[0, 0], [S, 0], [S, S], [0, S]])
+        w = cv2.warpPerspective(gray, cv2.getPerspectiveTransform(quad.astype(np.float32), dst), (S, S))
+        if w.std() < 15:
+            return None
+        thr = cv2.threshold(w, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
+        cells = w.reshape(c, CELL_PX, c, CELL_PX)[:, 2:-2, :, 2:-2].astype(np.float32)  # middle of each cell
+        means, stds = cells.mean(axis=(1, 3)), cells.std(axis=(1, 3))
+        bits = means > thr
+        if np.r_[bits[0], bits[-1], bits[:, 0], bits[:, -1]].mean() > 0.05:
+            continue  # the border must be black
+        inner = bits[1:-1, 1:-1]
+        if inner.all() or not inner.any():
+            continue
+        score = stds.mean() + np.clip(40 - np.abs(means - thr), 0, None).mean()  # uniform, clear cells
+        if best is None or score < best[0]:
+            best = (score, N, inner.astype(np.uint8))
+    if best is None:
+        return None
+    return ((best[1], best[2]), best[0]) if with_score else (best[1], best[2])
+
+
+def find_squares(gray):
+    """Square-looking quads in the image (clockwise), biggest first; nested ones are all kept (the
+    marker's border, the white margin round it, ...): read_grid tells which one is the marker."""
+    min_side = MIN_PX_PER_CELL * (min(PATTERN_GRIDS) + 2)
+    quads = []
+    for block in (23, 63):
+        th = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 7)
+        th = cv2.morphologyEx(th, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))  # no speckle contours (fast)
+        for c in cv2.findContours(th, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[-2]:
+            if len(c) < 4:
+                continue
+            peri = cv2.arcLength(c, True)
+            if peri < 4 * min_side:
+                continue
+            q = cv2.approxPolyDP(c, 0.04 * peri, True).reshape(-1, 2).astype(np.float32)
+            if len(q) != 4 or not cv2.isContourConvex(q):
+                continue
+            sides = np.linalg.norm(q - np.roll(q, 1, 0), axis=1)
+            if sides.min() < min_side or sides.max() > 2 * sides.min():
+                continue
+            if np.cross(q[1] - q[0], q[2] - q[1]) < 0:
+                q = q[::-1].copy()  # clockwise in the image (y down), so grids are never mirrored
+            quads.append(q)
+    quads.sort(key=lambda q: -cv2.contourArea(q))
+    return quads
+
+
+def canon(pat):
+    """Rotation-free form of a grid: the smallest of its 4 rotations."""
+    N, bits = pat
+    return N, min(np.rot90(bits, k).tobytes() for k in range(4))
+
+
+def same_pattern(a, b):
+    if a is None or b is None or a[0] != b[0]:
+        return False
+    tol = PATTERN_MAX_BITS if a[0] >= 5 else 0
+    return min(int((np.rot90(b[1], k) != a[1]).sum()) for k in range(4)) <= tol
+
+
 class Aruco:
     def __init__(self, names):
         new = hasattr(cv2.aruco, "ArucoDetector")
@@ -235,8 +315,9 @@ class Aruco:
             cells = d.markerSize + 2
             self.dets.append((name, cells, cv2.aruco.ArucoDetector(d, p) if new else None, d, p))
 
-    def detect(self, img):
-        """[(key, centre_px)]"""
+    def detect(self, img, patterns=False):
+        """[(key or None, grid or None, centre_px)]: decoded markers, and with patterns=True also the
+        squares no dictionary decoded, read as grids."""
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         out = []
         for name, cells, det, d, p in self.dets:
@@ -246,8 +327,20 @@ class Aruco:
             for c, i in zip(corners, ids.ravel()):
                 q = c.reshape(4, 2)
                 if np.mean(np.linalg.norm(q - np.roll(q, 1, 0), axis=1)) / cells >= MIN_PX_PER_CELL:
-                    out.append((f"{name}:{int(i)}", q.mean(0)))
-        return out
+                    out.append((f"{name}:{int(i)}", read_grid(gray, q) if patterns else None, q.mean(0), q))
+        if patterns:
+            # every square that reads as a grid, cleanest first; one per place (a marker's border and
+            # the white margin round it are both squares: the border reads cleaner)
+            reads = [(r[1], r[0], q) for q in find_squares(gray) for r in [read_grid(gray, q, True)] if r]
+            taken = [o[3] for o in out]
+            for _, g, q in sorted(reads, key=lambda r: r[0]):
+                ctr = tuple(map(float, q.mean(0)))
+                if any(cv2.pointPolygonTest(t, ctr, False) >= 0 or
+                       cv2.pointPolygonTest(q, tuple(map(float, t.mean(0))), False) >= 0 for t in taken):
+                    continue
+                out.append((None, g, q.mean(0), q))
+                taken.append(q)
+        return [o[:3] for o in out]
 
 
 # ------------------------------------------------------------------ vehicle (pymavlink)
@@ -328,11 +421,12 @@ class Mission:
         self.f = (CAM_W / 2) / math.tan(math.radians(CAM_HFOV_DEG) / 2)  # px per unit, no calibration
         self.t0, self.searching, self.last_n = None, False, 0
         self.in_control = False  # the script flies the drone (RTL on a failure only then)
+        self.target = None       # ("key", "4X4_50:7") | ("pattern", (N, bits)) | None = any marker
         os.makedirs(LOG_DIR, exist_ok=True)
 
     # -- state
     def pos(self):
-        return self.fr.xy(self.v.lat, self.v.lon)
+        return self.fr.xy(self.v.lat, self.v.lon) if self.v.lat is not None else np.zeros(2)
 
     def check(self):
         """Raise if the mission must stop. Call it in every loop."""
@@ -354,7 +448,15 @@ class Mission:
         if img is None or n == self.last_n:
             return [], None
         self.last_n = n
-        return [(k, self.ground(c)) for k, c in self.aruco.detect(img)], img
+        pats = PATTERN_FALLBACK and (self.target is None or self.target[0] == "pattern")
+        return [(k, g, self.ground(c)) for k, g, c in self.aruco.detect(img, pats)], img
+
+    def is_target(self, k, g):
+        if self.target is None:
+            return k is not None  # nothing to match: any decoded marker
+        if self.target[0] == "key":
+            return k == self.target[1]
+        return same_pattern(self.target[1], g)
 
     def ground(self, c):
         """Ground position (xy) of an image point, camera straight down, from the drone's height."""
@@ -427,26 +529,46 @@ class Mission:
         self.ta = ta
         log(f"1/4 read Target A at {np.round(ta, 1)} m (from fence corner 1)")
         self.fly(ta, SCAN_ALT)
-        reads, best = collections.Counter(), {}
+        reads, grids, best, pats = collections.Counter(), collections.Counter(), {}, {}
 
         def on_frame(mk, img):
-            for k, g in mk:
-                if np.linalg.norm(g - ta) < 3.0:
+            for k, g, p in mk:
+                if np.linalg.norm(p - ta) > 3.0:
+                    continue
+                if k is not None:
                     reads[k] += 1
                     best[k] = img
+                if g is not None:
+                    c = canon(g)
+                    grids[c] += 1
+                    pats[c], best[c] = g, img
             if reads and reads.most_common(1)[0][1] >= SCAN_READS:
-                return reads.most_common(1)[0][0]
+                return True
+            # nothing decodes but one grid is read again and again: no need to wait out SCAN_TIME
+            if not reads and grids and grids.most_common(1)[0][1] >= 2 * SCAN_READS:
+                return True
 
-        key = self.hover(SCAN_TIME, on_frame)
-        if key:
-            log(f"   Target A is {key} ({reads[key]} reads)")
-            self.save(best[key], "target_A")
+        self.target = ("pattern", None) if PATTERN_FALLBACK else None  # read grids while hovering
+        self.hover(SCAN_TIME, on_frame)
+        if reads and reads.most_common(1)[0][1] >= SCAN_READS:
+            k = reads.most_common(1)[0][0]
+            self.target = ("key", k)
+            log(f"   Target A is {k} ({reads[k]} reads)")
+            self.save(best[k], "target_A")
+        elif grids and grids.most_common(1)[0][1] >= SCAN_READS:
+            c, n = grids.most_common(1)[0]
+            self.target = ("pattern", pats[c])
+            log(f"   Target A did not decode as ArUco: matching its {c[0]}x{c[0]} grid ({n} reads)\n"
+                + "\n".join("      " + "".join("#" if b == 0 else "." for b in row) for row in pats[c][1]))
+            self.save(best[c], "target_A_pattern")
+        elif FALLBACK_KEY:
+            self.target = ("key", FALLBACK_KEY)
+            log(f"   Target A not read (ids {dict(reads)}, grids {len(grids)}) -> searching for {FALLBACK_KEY}")
         else:
-            key = FALLBACK_KEY
-            log(f"   Target A not read (seen: {dict(reads)}) -> searching for {key or 'any marker'}")
-        return key
+            self.target = None
+            log(f"   Target A not read (ids {dict(reads)}, grids {len(grids)}) -> any decoded marker")
 
-    def search(self, key):
+    def search(self):
         spacing = 2 * SEARCH_ALT * math.tan(math.radians(CAM_HFOV_DEG) / 2) * READABLE * (1 - LANE_OVERLAP)
         lanes = lawnmower(self.fence, self.pos(), spacing)
         log(f"2/4 lawn-mower: {len(lanes)} lanes {spacing:.1f} m apart at {SEARCH_ALT} m, "
@@ -454,7 +576,7 @@ class Mission:
         seen = collections.deque(maxlen=CONFIRM)
 
         def on_frame(mk, img):
-            hits = [g for k, g in mk if (key is None or k == key) and np.linalg.norm(g - self.ta) > 3.0]
+            hits = [p for k, g, p in mk if self.is_target(k, g) and np.linalg.norm(p - self.ta) > 3.0]
             seen.append(hits[0] if hits else None)
             if hits and len(seen) == CONFIRM and all(s is not None for s in seen):
                 self.save(img, "code_seen")
@@ -480,13 +602,13 @@ class Mission:
                     return r
         return None
 
-    def centre(self, est, key, alt):
+    def centre(self, est, alt):
         for i in range(CENTRE_TRIES):
             self.fly(est, alt, tol=0.3, timeout=20.0)
             got = []
 
             def on_frame(mk, img):
-                got.extend(g for k, g in mk if key is None or k == key)
+                got.extend(p for k, g, p in mk if self.is_target(k, g))
                 if len(got) >= 5:
                     return True
 
@@ -500,11 +622,11 @@ class Mission:
                 break
         return est
 
-    def land_on(self, est, key):
+    def land_on(self, est):
         log("3/4 landing on the code")
         for alt in [SEARCH_ALT] + DESCENT_STEPS:
             log(f"   centring at {alt} m")
-            est = self.centre(est, key, alt)
+            est = self.centre(est, alt)
         self.fly(est, DESCENT_STEPS[-1], tol=0.2, timeout=10.0)
         self.save(self.cam.latest()[0], "over_code")
         log("   LAND")
@@ -546,12 +668,12 @@ class Mission:
     def run(self, auto_takeoff):
         """True when the drone is down on the code (no RTL wanted), False -> RTL."""
         self.start(auto_takeoff)
-        key = self.read_target_a()
-        est = self.search(key)
+        self.read_target_a()
+        est = self.search()
         if est is None:
             log("   searched the whole zone, code not found")
             return False
-        self.land_on(est, key)
+        self.land_on(est)
         self.release()
         if RTL_AFTER_DROP:
             self.home()
@@ -564,9 +686,10 @@ def bench(cam, v):
     log("bench: show a marker to the camera; Ctrl-C to stop")
     while True:
         mk, _ = m.markers()
-        for k, g in mk:
-            d = g - m.pos() if v.lat is not None else g
-            log(f"   {k}: {d[0]:+.2f} m east, {d[1]:+.2f} m north of the drone (heading {math.degrees(v.yaw):.0f} deg, "
+        for k, g, p in mk:
+            d = p - m.pos()
+            name = k or f"grid {g[0]}x{g[0]} " + "/".join("".join("#" if b == 0 else "." for b in r) for r in g[1])
+            log(f"   {name}: {d[0]:+.2f} m east, {d[1]:+.2f} m north of the drone (heading {math.degrees(v.yaw):.0f} deg, "
                 f"alt {v.alt:.1f} m)")
         time.sleep(0.05)
 
