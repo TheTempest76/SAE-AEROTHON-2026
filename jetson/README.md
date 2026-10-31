@@ -10,7 +10,8 @@ camera with OpenCV. It needs no ROS and no camera calibration.
 3. Centre over it, step down (2 m, then 1.2 m), and LAND on it.
 4. Once landed, set servo 9 to full high (2000 µs) to drop the payload.
 
-If the code isn't found, it switches to RTL.
+If Target A can't be read, it tries again lower (5 m, then 3 m), then switches to RTL. It never lands on a
+random marker unless you set `ANY_MARKER_IF_UNREAD = True`. If the code isn't found, it switches to RTL.
 
 ## Run
 
@@ -23,7 +24,12 @@ cd ~/SAE-AEROTHON-2026 && git pull
 
 `./jetson/run.sh --auto` makes the script arm and take off by itself. Put the drone on Target A first.
 
-Pictures and the log go to `~/mission_logs/<date_time>/`.
+`run.sh` starts the mission inside `tmux`. If SSH drops, the mission keeps flying: ssh back in and run
+`./jetson/run.sh` again (or `tmux attach -t mission`) to see it. The script also ignores the hang-up
+itself, so it keeps flying without tmux too.
+
+Pictures and the log (`mission.log`) go to `~/mission_logs/<date_time>/`. That includes what the
+camera saw over Target A at each height, whether or not it read the marker.
 
 ## Before the first flight
 

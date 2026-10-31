@@ -25,6 +25,7 @@ import argparse
 import collections
 import math
 import os
+import signal
 import threading
 import time
 
@@ -56,11 +57,13 @@ GEOFENCE = [
     [13.1707344, 77.5330950],
 ]
 TARGET_A = None               # [lat, lon] of Target A; None = where the drone is when the mission starts
-FALLBACK_KEY = None           # e.g. "4X4_50:23" if Target A cannot be read; None = accept any marker
+FALLBACK_KEY = None           # e.g. "4X4_50:23": searched for if Target A cannot be read
+ANY_MARKER_IF_UNREAD = False  # Target A unread and no FALLBACK_KEY: False = RTL, True = land on any marker
 
-TAKEOFF_ALT = 3.0             # m, --auto-takeoff only
-SCAN_ALT = 3.0                # m above take-off, reading Target A
-SCAN_TIME = 15.0              # s at most over Target A
+TAKEOFF_ALT = 8.0             # m, --auto-takeoff only
+SCAN_ALT = 8.0                # m above take-off, reading Target A
+SCAN_RETRY_ALTS = [5.0, 3.0]  # m: not read at SCAN_ALT -> try again lower (bigger in the image)
+SCAN_TIME = 10.0              # s at most at each height over Target A
 SCAN_READS = 5                # reads of the same id needed
 SEARCH_ALT = 3.5              # m above take-off, lawn-mower
 SEARCH_SPEED = 2.0            # m/s along the lanes (slow: no calibration, short range)
@@ -87,7 +90,18 @@ LOG_DIR = os.path.expanduser("~/mission_logs/" + time.strftime("%Y%m%d_%H%M%S"))
 
 
 def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    """To the terminal and LOG_DIR/mission.log. A dead terminal (SSH dropped) must never stop the mission."""
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "mission.log"), "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 class Abort(Exception):
@@ -528,12 +542,12 @@ class Mission:
         ta = self.fr.xy(*TARGET_A) if TARGET_A else self.pos()
         self.ta = ta
         log(f"1/4 read Target A at {np.round(ta, 1)} m (from fence corner 1)")
-        self.fly(ta, SCAN_ALT)
-        reads, grids, best, pats = collections.Counter(), collections.Counter(), {}, {}
+        reads, grids, best, pats, far = collections.Counter(), collections.Counter(), {}, {}, collections.Counter()
 
         def on_frame(mk, img):
             for k, g, p in mk:
                 if np.linalg.norm(p - ta) > 3.0:
+                    far[k or "grid"] += 1
                     continue
                 if k is not None:
                     reads[k] += 1
@@ -549,7 +563,14 @@ class Mission:
                 return True
 
         self.target = ("pattern", None) if PATTERN_FALLBACK else None  # read grids while hovering
-        self.hover(SCAN_TIME, on_frame)
+        for alt in [SCAN_ALT] + [a for a in SCAN_RETRY_ALTS if a < SCAN_ALT]:
+            log(f"   looking at {alt} m")
+            self.fly(ta, alt)
+            self.save(self.cam.latest()[0], f"target_A_view_{alt:g}m")  # what the camera saw, read or not
+            if self.hover(SCAN_TIME, on_frame):
+                break
+        if far:
+            log(f"   seen more than 3 m from Target A (ignored): {dict(far)}")
         if reads and reads.most_common(1)[0][1] >= SCAN_READS:
             k = reads.most_common(1)[0][0]
             self.target = ("key", k)
@@ -564,9 +585,11 @@ class Mission:
         elif FALLBACK_KEY:
             self.target = ("key", FALLBACK_KEY)
             log(f"   Target A not read (ids {dict(reads)}, grids {len(grids)}) -> searching for {FALLBACK_KEY}")
-        else:
+        elif ANY_MARKER_IF_UNREAD:
             self.target = None
             log(f"   Target A not read (ids {dict(reads)}, grids {len(grids)}) -> any decoded marker")
+        else:
+            raise Abort(f"Target A not read (ids {dict(reads)}, grids {len(grids)}); pictures in {LOG_DIR}")
 
     def search(self):
         spacing = 2 * SEARCH_ALT * math.tan(math.radians(CAM_HFOV_DEG) / 2) * READABLE * (1 - LANE_OVERLAP)
@@ -703,6 +726,7 @@ def main():
     ap.add_argument("--bench", action="store_true", help="no flying: print markers and their position")
     ap.add_argument("--servo", action="store_true", help="no flying: payload servo high for 2 s, then low")
     a = ap.parse_args()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # keep flying if the SSH session drops
 
     if a.servo:
         v = Vehicle(a.connection, a.baud)
