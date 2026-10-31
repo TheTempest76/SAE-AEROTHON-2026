@@ -360,14 +360,14 @@ rules change.
 
 | Key | What | How |
 |---|---|---|
-| `delivery_zone.frame` | `gps` (set in `overrides.drone`) or `local` | `gps` when you read the corners in QGC |
-| `delivery_zone.origin_gps` | `[lat, lon]` of the take-off pad | drone on the pad with a GPS fix, read it in QGC. `null` in `overrides.drone`: the mission refuses to start until it's set |
-| `delivery_zone.corners` | the 4 corners of the delivery area (search geofence) | already in `overrides.drone` from the "Geo fence aero" Google map (about 24 × 22 m). Check them by carrying the drone to each corner and reading lat/lon (§3 of the field guide). Any order |
-| `scan.target_A` | where the Target A marker is | same format as the corners. Within ~3 m (`scan.radius`). `null` in `overrides.drone`: the mission refuses to start until it's set |
+| `delivery_zone.frame` | `gps` (already set) or `local` | `gps` when you read the corners in QGC |
+| `delivery_zone.origin_gps` | `[lat, lon]` of the take-off pad | drone on the pad with a GPS fix, read it in QGC. `null` in `mission.yaml`: the mission refuses to start until it's set |
+| `delivery_zone.corners` | the 4 corners of the delivery area (search geofence) | already in `delivery_zone` from the "Geo fence aero" Google map (about 24 × 22 m). Check them by carrying the drone to each corner and reading lat/lon (§3 of the field guide). Any order |
+| `scan.target_A` | where the Target A marker is | same format as the corners. Within ~3 m (`scan.radius`). `null` in `mission.yaml`: the mission refuses to start until it's set |
 | `scan.fallback_key` | the pattern to search for if Target A can't be read | `"4X4_50:<id>"` if you know the target's id. Otherwise leave it |
-| `exit_corridor.expected` | rough field-side mouth of the exit corridor | same format as the corners. A few metres off is fine, the camera finds the blue cloth. `null` in `overrides.drone`: the mission refuses to start until it's set |
+| `exit_corridor.expected` | rough field-side mouth of the exit corridor | same format as the corners. A few metres off is fine, the camera finds the blue cloth. `null` in `mission.yaml`: the mission refuses to start until it's set |
 | `exit_corridor.approach_heading` | direction into the corridor from the field | degrees from east. Used only if the cloth isn't found |
-| `no_fly` | known red zones: `center`, `size`, `yaw` | **always metres** from the pad, even with `frame: gps`. `overrides.drone` sets `[]` (the camera avoids red it sees) |
+| `no_fly` | known red zones: `center`, `size`, `yaw` | **always metres** from the pad, even with `frame: gps`. `[]` by default (the camera avoids red it sees) |
 | `safety.drone.mission_timeout` | seconds before the watchdog lands it | the round's time limit |
 
 ### Measure once on this drone

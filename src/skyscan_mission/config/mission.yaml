@@ -1,11 +1,11 @@
 # Demo mission parameters (map frame, ENU, metres; z = height of base_link above ground).
-# demo_mission target:=sim (default) uses this file as it is; target:=drone merges overrides.drone
-# (bottom of the file) over it, for the real drone. What to change for a field test: JETSON_SETUP.md §12.
+# Field values. demo_mission merges overrides.<target> (bottom of the file) over them: target:=drone
+# for the real drone, target:=sim (default) puts back the sim arena. What to change for a field test: JETSON_SETUP.md §12.
 backend: sim                   # sim | mavros
 
 takeoff_alt: 2.0
 scan:
-  target_A: [3.2, 0.0]         # where the Target A ArUco marker is (same frame as delivery_zone)
+  target_A: null               # SET: [lat, lon] of the Target A ArUco marker (same frame as delivery_zone)
   alt: 3.0
   radius: 3.0                  # m: only markers seen this close to target_A count as Target A
   timeout: 15.0
@@ -42,14 +42,15 @@ range_sensors:
   - {topic: /skyscan/range/us_right, pos: [0.0, -0.125], dir: [0, -1]}
 
 # Geofence of the delivery zone: its four corners, in any order. The search never leaves it.
+# Field geofence: Google My Maps "Geo fence aero", about 24 x 22 m.
 delivery_zone:
-  frame: local                 # local: [x, y] m in the map frame | gps: [lat, lon] deg
-  origin_gps: null             # gps only: [lat, lon] of the take-off point (= map origin)
-  corners:
-    - [15.5, -15.0]
-    - [55.5, -15.0]
-    - [55.5, 15.0]
-    - [15.5, 15.0]
+  frame: gps                   # local: [x, y] m in the map frame | gps: [lat, lon] deg
+  origin_gps: null             # SET: [lat, lon] of the take-off pad (QGC, drone on the pad). The mission won't start without it
+  corners:                     # [lat, lon]
+    - [13.1707789, 77.5329007]
+    - [13.1705692, 77.5328531]
+    - [13.1705187, 77.5330140]
+    - [13.1707344, 77.5330950]
 
 search:                        # lawn-mower from the zone corner nearest the drone
   alt: 6.0                     # 6 m: ~11 m wide camera footprint, a 1 m marker ~110 px wide (~18 px per cell, 4X4)
@@ -77,7 +78,7 @@ red_zone:                      # seen by zone_detector, never flown over
 exit_corridor:                 # found after the drop by its blue entrance cloth
   name: corridor_return        # for the logs
   length: 6.7056               # 22 ft (rules); the obstacles are mapped in flight
-  expected: [15.5, -2.5]       # rough field-side mouth, same frame as delivery_zone
+  expected: null               # SET: [lat, lon] of the corridor's rough field-side mouth (same frame as delivery_zone)
   approach_heading: 180.0      # deg, into the corridor from the field (used if the cloth is not found)
   banner:                      # blue banner hung across the mouth, top at the wall top: looked at while entering
     enabled: true              # needs a camera that can look level (sim gimbal); a fixed down camera never sees it
@@ -97,11 +98,7 @@ exit_corridor:                 # found after the drop by its blue entrance cloth
 # zone missing here is still avoided. In the sim these match arena.yaml; on the field, measure them
 # from the take-off point (or leave the list empty and rely on the camera).
 no_fly_margin: 2.0             # m
-no_fly:
-  - name: red_zone
-    center: [42.9, 2.4]
-    size: [3.048, 3.048]
-    yaw: 0.0
+no_fly: []                     # measured red zones, metres from the pad: {name, center: [e, n], size, yaw}
 
 delivery:
   drop_alt: 5.0                # rule: lower the payload from 5 m
@@ -134,17 +131,13 @@ safety:
 overrides:
   drone:                       # DJI Osmo, fixed, looking straight down: no gimbal, never sees the level banner
     search: {camera_pitch: -90.0}  # delivery.refine_pitch null follows it: the drone hovers right above the code
-    delivery_zone:             # field geofence (Google My Maps "Geo fence aero"), about 24 x 22 m
-      frame: gps
-      origin_gps: null         # SET: [lat, lon] of the take-off pad (QGC, drone on the pad). The mission won't start without it
-      corners:                 # [lat, lon]
-        - [13.1707789, 77.5329007]
-        - [13.1705692, 77.5328531]
-        - [13.1705187, 77.5330140]
-        - [13.1707344, 77.5330950]
-    scan:
-      target_A: null           # SET: [lat, lon] of the Target A marker (frame above)
     exit_corridor:
-      expected: null           # SET: [lat, lon] of the corridor's field-side mouth (frame above)
       banner: {enabled: false}
-    no_fly: []                 # the sim's red zone isn't on this field; add measured ones (metres from the pad) or let the camera find red
+  sim:                         # the sim arena (arena.yaml)
+    scan: {target_A: [3.2, 0.0]}
+    delivery_zone:
+      frame: local
+      corners: [[15.5, -15.0], [55.5, -15.0], [55.5, 15.0], [15.5, 15.0]]
+    exit_corridor: {expected: [15.5, -2.5]}
+    no_fly:
+      - {name: red_zone, center: [42.9, 2.4], size: [3.048, 3.048], yaw: 0.0}
