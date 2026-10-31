@@ -134,5 +134,17 @@ safety:
 overrides:
   drone:                       # DJI Osmo, fixed, looking straight down: no gimbal, never sees the level banner
     search: {camera_pitch: -90.0}  # delivery.refine_pitch null follows it: the drone hovers right above the code
+    delivery_zone:             # field geofence (Google My Maps "Geo fence aero"), about 24 x 22 m
+      frame: gps
+      origin_gps: null         # SET: [lat, lon] of the take-off pad (QGC, drone on the pad). The mission won't start without it
+      corners:                 # [lat, lon]
+        - [13.1707789, 77.5329007]
+        - [13.1705692, 77.5328531]
+        - [13.1705187, 77.5330140]
+        - [13.1707344, 77.5330950]
+    scan:
+      target_A: null           # SET: [lat, lon] of the Target A marker (frame above)
     exit_corridor:
+      expected: null           # SET: [lat, lon] of the corridor's field-side mouth (frame above)
       banner: {enabled: false}
+    no_fly: []                 # the sim's red zone isn't on this field; add measured ones (metres from the pad) or let the camera find red

@@ -99,6 +99,12 @@ class DemoMission(Node):
         self.t_start = time.monotonic()
         self.pose_rx = 0.0
         self.zone = DeliveryZone.from_config(self.cfg["delivery_zone"])
+        # points in the delivery_zone frame: a wrong frame or a missing value fails here, on the ground
+        for key, p in (("scan.target_A", self.cfg["scan"]["target_A"]),
+                       ("exit_corridor.expected", self.cfg["exit_corridor"]["expected"])):
+            if p is None or np.min(np.linalg.norm(self.zone.corners - self._xy(p), axis=1)) > 100.0:
+                raise ValueError(f"{key} = {p}: set it in the delivery_zone frame "
+                                 f"({self.cfg['delivery_zone'].get('frame')}), near the zone")
         self.red = RedMap(self.zone, self.cfg["red_zone"]["buffer"])
         self._preload_no_fly()
         self.frame = self.zone.lanes(0, 0.0, 1.0)[0]  # lane frame for path planning; the search resets it
