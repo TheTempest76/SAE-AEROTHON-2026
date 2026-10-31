@@ -81,16 +81,47 @@ class DeliveryZone:
         n = np.array([-u[1], u[0]])
         if (self.center - c0) @ n < 0:
             n = -n
-        Q = self.inset(margin)
-        ts = (Q - c0) @ n
-        t_lo, t_hi = float(ts.min()), float(ts.max())
+        # lanes `margin` in from the zone's own extent across them (not the inset's vertices: on a skewed
+        # zone those leave a wedge unseen); each lane covers its band of the zone, ends `margin` short of
+        # the fence, never closer than 1 m
+        ts = (P - c0) @ n
+        t_lo, t_hi = float(ts.min()) + margin, float(ts.max()) - margin
+        if t_hi < t_lo:
+            t_lo = t_hi = float(ts.min() + ts.max()) / 2
         k = max(1, int(math.ceil((t_hi - t_lo) / spacing)))
+        T = np.linspace(t_lo, t_hi, k + 1) if t_hi > t_lo else np.array([t_lo])
+        edges = np.r_[ts.min(), (T[1:] + T[:-1]) / 2, ts.max()]
+        Q = self.inset(min(1.0, margin))
         out = []
-        for t in np.linspace(t_lo, t_hi, k + 1):
+        for t, b0, b1 in zip(T, edges[:-1], edges[1:]):
+            band = self._band_s(P, c0, u, n, b0, b1)
             s = self._chord(Q, c0, u, n, t)
-            if s is not None:
-                out.append((float(t), s[0], s[1]))
+            if band is None or s is None:
+                continue
+            lo, hi = max(s[0], band[0] + margin), min(s[1], band[1] - margin)
+            if hi < lo:
+                lo = hi = float(np.clip((band[0] + band[1]) / 2, s[0], s[1]))
+            out.append((float(t), float(lo), float(hi)))
         return (c0, u, n), out
+
+    @staticmethod
+    def _band_s(P, c0, u, n, t0, t1):
+        """s-range of the part of polygon P with t0 <= t <= t1, or None."""
+        pts = [(p - c0) @ np.c_[u, n] for p in P]
+        for lim, sign in ((t0, 1.0), (t1, -1.0)):  # clip to t >= t0, then t <= t1
+            out = []
+            for i in range(len(pts)):
+                a, b = pts[i], pts[(i + 1) % len(pts)]
+                ina, inb = sign * (a[1] - lim) >= -1e-9, sign * (b[1] - lim) >= -1e-9
+                if ina:
+                    out.append(a)
+                if ina != inb:
+                    out.append(a + (lim - a[1]) / (b[1] - a[1]) * (b - a))
+            pts = out
+            if not pts:
+                return None
+        ss = [p[0] for p in pts]
+        return float(min(ss)), float(max(ss))
 
     @staticmethod
     def _chord(Q, c0, u, n, t):
